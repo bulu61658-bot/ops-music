@@ -23,6 +23,8 @@ jobs:
           npm i @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           npx cap init "OPS Music" com.opsmusic.app --web-dir=www
           npx cap add android
+          sed -i "s/versionCode 1/versionCode ${GITHUB_RUN_NUMBER}/" android/app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"1.${GITHUB_RUN_NUMBER}\"/" android/app/build.gradle
           npx cap sync android
       - name: Use fixed signing key
         run: |
@@ -71,11 +73,10 @@ jobs:
         with:
           name: OPS-Music-BASIC
           path: basic/app-debug.apk
-      - name: Build NEW APK (video save + notification controls)
+      - name: Build NEW APK (notification, video save, phone songs)
         id: full
         continue-on-error: true
         run: |
-          npm i @capgo/capacitor-media-session@7
           JAVA_DIR=$(dirname "$(find android/app/src/main/java -name MainActivity.java | head -n 1)")
           cat > "$JAVA_DIR/OpsSaverPlugin.java" <<'EOF_SAVER'
           package com.opsmusic.app;
@@ -205,6 +206,353 @@ jobs:
               }
           }
           EOF_SAVER
+          cat > "$JAVA_DIR/OpsMediaPlugin.java" <<'EOF_MEDIA'
+          package com.opsmusic.app;
+
+          import android.Manifest;
+          import android.content.ContentUris;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.database.Cursor;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.os.Build;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          @CapacitorPlugin(name = "OpsMedia")
+          public class OpsMediaPlugin extends Plugin {
+              static OpsMediaPlugin inst;
+
+              @Override
+              public void load() {
+                  inst = this;
+              }
+
+              static void emit(String action, long posMs) {
+                  OpsMediaPlugin p = inst;
+                  if (p == null) return;
+                  JSObject o = new JSObject();
+                  o.put("action", action);
+                  o.put("position", String.valueOf(posMs));
+                  p.notifyListeners("mediaAction", o);
+              }
+
+              @PluginMethod
+              public void update(PluginCall call) {
+                  try {
+                      JSObject d = call.getData();
+                      OpsMediaService.sTitle = d.optString("title", "OPS Music");
+                      OpsMediaService.sArtist = d.optString("artist", "");
+                      OpsMediaService.sAlbum = d.optString("album", "");
+                      OpsMediaService.sPlaying = d.optBoolean("playing", false);
+                      OpsMediaService.sPos = (long) d.optDouble("position", 0);
+                      OpsMediaService.sDur = (long) d.optDouble("duration", 0);
+                      if (d.has("art")) {
+                          String a = d.optString("art", "");
+                          Bitmap bm = null;
+                          if (a.length() > 0) {
+                              byte[] b = Base64.decode(a, Base64.DEFAULT);
+                              bm = BitmapFactory.decodeByteArray(b, 0, b.length);
+                          }
+                          OpsMediaService.sArt = bm;
+                      }
+                      Context ctx = getContext();
+                      if (OpsMediaService.inst != null) {
+                          OpsMediaService.refresh();
+                      } else if (OpsMediaService.sPlaying) {
+                          ContextCompat.startForegroundService(ctx, new Intent(ctx, OpsMediaService.class));
+                      }
+                      call.resolve();
+                  } catch (Exception e) {
+                      call.reject(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              @PluginMethod
+              public void stop(PluginCall call) {
+                  OpsMediaService.shutdown();
+                  call.resolve();
+              }
+
+              @PluginMethod
+              public void scanAudio(PluginCall call) {
+                  try {
+                      Context ctx = getContext();
+                      String perm = Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_AUDIO : Manifest.permission.READ_EXTERNAL_STORAGE;
+                      if (ContextCompat.checkSelfPermission(ctx, perm) != PackageManager.PERMISSION_GRANTED) {
+                          ActivityCompat.requestPermissions(getActivity(), new String[]{perm}, 7001);
+                          call.reject("NO_PERMISSION");
+                          return;
+                      }
+                      String[] proj = {
+                              MediaStore.Audio.Media._ID,
+                              MediaStore.Audio.Media.DISPLAY_NAME,
+                              MediaStore.Audio.Media.TITLE,
+                              MediaStore.Audio.Media.ARTIST,
+                              MediaStore.Audio.Media.DURATION,
+                              MediaStore.Audio.Media.SIZE,
+                              MediaStore.Audio.Media.MIME_TYPE
+                      };
+                      String sel = MediaStore.Audio.Media.IS_MUSIC + " != 0";
+                      Cursor c = ctx.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null,
+                              MediaStore.Audio.Media.TITLE + " COLLATE NOCASE ASC");
+                      JSONArray arr = new JSONArray();
+                      if (c != null) {
+                          try {
+                              while (c.moveToNext()) {
+                                  long id = c.getLong(0);
+                                  String name = c.getString(1);
+                                  String title = c.getString(2);
+                                  String artist = c.getString(3);
+                                  long dur = c.getLong(4);
+                                  long size = c.getLong(5);
+                                  String mime = c.getString(6);
+                                  JSONObject o = new JSONObject();
+                                  o.put("uri", ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString());
+                                  o.put("name", name);
+                                  o.put("title", title);
+                                  o.put("artist", artist);
+                                  o.put("dur", dur);
+                                  o.put("size", size);
+                                  o.put("mime", mime);
+                                  arr.put(o);
+                              }
+                          } finally {
+                              c.close();
+                          }
+                      }
+                      JSObject r = new JSObject();
+                      r.put("json", arr.toString());
+                      call.resolve(r);
+                  } catch (Exception e) {
+                      call.reject(String.valueOf(e.getMessage()));
+                  }
+              }
+          }
+          EOF_MEDIA
+          cat > "$JAVA_DIR/OpsMediaService.java" <<'EOF_SERVICE'
+          package com.opsmusic.app;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.graphics.Bitmap;
+          import android.media.MediaMetadata;
+          import android.media.session.MediaSession;
+          import android.media.session.PlaybackState;
+          import android.os.Build;
+          import android.os.IBinder;
+
+          public class OpsMediaService extends Service {
+              static final String CH = "ops_music_playback";
+              static final int NID = 4711;
+              static final String A_PLAY = "com.opsmusic.app.PLAY";
+              static final String A_PAUSE = "com.opsmusic.app.PAUSE";
+              static final String A_NEXT = "com.opsmusic.app.NEXT";
+              static final String A_PREV = "com.opsmusic.app.PREV";
+              static final String A_STOP = "com.opsmusic.app.STOP";
+
+              static OpsMediaService inst;
+              static String sTitle = "OPS Music";
+              static String sArtist = "";
+              static String sAlbum = "";
+              static Bitmap sArt;
+              static boolean sPlaying;
+              static long sPos;
+              static long sDur;
+
+              private MediaSession session;
+
+              static void refresh() {
+                  OpsMediaService s = inst;
+                  if (s != null) s.render();
+              }
+
+              static void shutdown() {
+                  OpsMediaService s = inst;
+                  if (s != null) s.stopSelf();
+              }
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  inst = this;
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      NotificationChannel ch = new NotificationChannel(CH, "Music playback", NotificationManager.IMPORTANCE_LOW);
+                      ch.setShowBadge(false);
+                      ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).createNotificationChannel(ch);
+                  }
+                  // Foreground ko turant shuru karna zaruri hai (5 second ke andar)
+                  startFg(buildNotification());
+                  try {
+                      session = new MediaSession(this, "OpsMusic");
+                      session.setCallback(new MediaSession.Callback() {
+                          @Override
+                          public void onPlay() {
+                              OpsMediaPlugin.emit("play", -1);
+                          }
+
+                          @Override
+                          public void onPause() {
+                              OpsMediaPlugin.emit("pause", -1);
+                          }
+
+                          @Override
+                          public void onSkipToNext() {
+                              OpsMediaPlugin.emit("nexttrack", -1);
+                          }
+
+                          @Override
+                          public void onSkipToPrevious() {
+                              OpsMediaPlugin.emit("previoustrack", -1);
+                          }
+
+                          @Override
+                          public void onStop() {
+                              OpsMediaPlugin.emit("stop", -1);
+                          }
+
+                          @Override
+                          public void onSeekTo(long pos) {
+                              OpsMediaPlugin.emit("seekto", pos);
+                          }
+                      });
+                      session.setActive(true);
+                  } catch (Exception ignored) {
+                  }
+                  render();
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  String a = intent == null ? null : intent.getAction();
+                  if (A_PLAY.equals(a)) OpsMediaPlugin.emit("play", -1);
+                  else if (A_PAUSE.equals(a)) OpsMediaPlugin.emit("pause", -1);
+                  else if (A_NEXT.equals(a)) OpsMediaPlugin.emit("nexttrack", -1);
+                  else if (A_PREV.equals(a)) OpsMediaPlugin.emit("previoustrack", -1);
+                  else if (A_STOP.equals(a)) OpsMediaPlugin.emit("stop", -1);
+                  render();
+                  return START_NOT_STICKY;
+              }
+
+              void render() {
+                  try {
+                      if (session != null) {
+                          MediaMetadata.Builder mb = new MediaMetadata.Builder();
+                          mb.putString(MediaMetadata.METADATA_KEY_TITLE, sTitle);
+                          mb.putString(MediaMetadata.METADATA_KEY_ARTIST, sArtist);
+                          mb.putString(MediaMetadata.METADATA_KEY_ALBUM, sAlbum);
+                          mb.putLong(MediaMetadata.METADATA_KEY_DURATION, sDur);
+                          if (sArt != null) mb.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, sArt);
+                          session.setMetadata(mb.build());
+
+                          long acts = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
+                                  | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                                  | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_STOP;
+                          PlaybackState.Builder pb = new PlaybackState.Builder();
+                          pb.setActions(acts);
+                          pb.setState(sPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, sPos, sPlaying ? 1.0f : 0.0f);
+                          session.setPlaybackState(pb.build());
+                      }
+                      ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).notify(NID, buildNotification());
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              private void startFg(Notification n) {
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      startForeground(NID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+                  } else {
+                      startForeground(NID, n);
+                  }
+              }
+
+              private Notification buildNotification() {
+                  Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CH) : new Notification.Builder(this);
+                  b.setSmallIcon(android.R.drawable.ic_media_play);
+                  b.setContentTitle(sTitle);
+                  b.setContentText(sArtist);
+                  b.setOnlyAlertOnce(true);
+                  b.setShowWhen(false);
+                  b.setOngoing(sPlaying);
+                  b.setVisibility(Notification.VISIBILITY_PUBLIC);
+                  if (sArt != null) b.setLargeIcon(sArt);
+                  Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+                  if (launch != null) {
+                      b.setContentIntent(PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+                  }
+                  b.addAction(android.R.drawable.ic_media_previous, "Previous", act(A_PREV));
+                  if (sPlaying) {
+                      b.addAction(android.R.drawable.ic_media_pause, "Pause", act(A_PAUSE));
+                  } else {
+                      b.addAction(android.R.drawable.ic_media_play, "Play", act(A_PLAY));
+                  }
+                  b.addAction(android.R.drawable.ic_media_next, "Next", act(A_NEXT));
+                  if (session != null) {
+                      Notification.MediaStyle st = new Notification.MediaStyle();
+                      st.setMediaSession(session.getSessionToken());
+                      st.setShowActionsInCompactView(0, 1, 2);
+                      b.setStyle(st);
+                  }
+                  return b.build();
+              }
+
+              private PendingIntent act(String action) {
+                  Intent i = new Intent(this, OpsMediaService.class);
+                  i.setAction(action);
+                  return PendingIntent.getService(this, action.hashCode(), i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+              }
+
+              @Override
+              public void onTaskRemoved(Intent rootIntent) {
+                  super.onTaskRemoved(rootIntent);
+                  stopSelf();
+              }
+
+              @Override
+              public void onDestroy() {
+                  try {
+                      stopForeground(true);
+                  } catch (Exception ignored) {
+                  }
+                  if (session != null) {
+                      try {
+                          session.setActive(false);
+                          session.release();
+                      } catch (Exception ignored) {
+                      }
+                      session = null;
+                  }
+                  inst = null;
+                  sPlaying = false;
+                  super.onDestroy();
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+          }
+          EOF_SERVICE
           cat > "$JAVA_DIR/MainActivity.java" <<'EOF_MAIN'
           package com.opsmusic.app;
 
@@ -217,18 +565,32 @@ jobs:
 
           import com.getcapacitor.BridgeActivity;
 
+          import java.util.ArrayList;
+          import java.util.List;
+
           public class MainActivity extends BridgeActivity {
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   registerPlugin(OpsSaverPlugin.class);
+                  registerPlugin(OpsMediaPlugin.class);
                   super.onCreate(savedInstanceState);
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      try {
-                          if (ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                              ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4242);
-                          }
-                      } catch (Exception ignored) {
+                  try {
+                      String[] perms;
+                      if (Build.VERSION.SDK_INT >= 33) {
+                          perms = new String[]{Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_MEDIA_AUDIO};
+                      } else {
+                          perms = new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
                       }
+                      List<String> need = new ArrayList<>();
+                      for (String p : perms) {
+                          if (ActivityCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) {
+                              need.add(p);
+                          }
+                      }
+                      if (!need.isEmpty()) {
+                          ActivityCompat.requestPermissions(this, need.toArray(new String[0]), 4242);
+                      }
+                  } catch (Exception ignored) {
                   }
               }
           }
@@ -250,6 +612,7 @@ jobs:
               try { if (C.registerPlugin) return C.registerPlugin(n); } catch (e) {}
               return null;
             }
+            function txt(id) { var e = document.getElementById(id); return e ? String(e.textContent || '').trim() : ''; }
 
             /* ---------- small on-screen message ---------- */
             var tEl, tT;
@@ -278,7 +641,6 @@ jobs:
               setTimeout(function () { blobs.delete(u); }, 120000);
               return _rev(u);
             };
-
             function readB64(part) {
               return new Promise(function (res, rej) {
                 var r = new FileReader();
@@ -287,7 +649,6 @@ jobs:
                 r.readAsDataURL(part);
               });
             }
-
             var saving = false;
             async function saveBlob(b, name) {
               var S = plug(/^OpsSaver$/);
@@ -314,7 +675,6 @@ jobs:
               }
               saving = false;
             }
-
             var _click = HTMLAnchorElement.prototype.click;
             HTMLAnchorElement.prototype.click = function () {
               try {
@@ -326,47 +686,234 @@ jobs:
               return _click.apply(this, arguments);
             };
 
-            /* ---------- 2) notification controls + background playback ---------- */
-            var MS = plug(/^MediaSession$/i) || plug(/mediasession/i);
-            if (MS) {
-              var meta = null, state = 'none';
-              var pushMeta = function () {
-                if (!meta) return;
-                try { MS.setMetadata({ title: String(meta.title || ''), artist: String(meta.artist || ''), album: String(meta.album || '') }); } catch (e) {}
+            /* ---------- 2) notification + lock-screen controls (own native service) ---------- */
+            var OM = plug(/^OpsMedia$/);
+            if (OM) {
+              var handlers = {}, meta = null, lastEl = null, timer = 0, lastTick = 0;
+              var artSrc = null, artB64 = '', artVer = 0, sentVer = -1;
+
+              var loadArt = function () {
+                var src = meta && meta.artwork && meta.artwork[0] && meta.artwork[0].src;
+                src = src || null;
+                if (src === artSrc) return;
+                artSrc = src; artB64 = ''; artVer++;
+                if (!src) return;
+                var my = src, img = new Image();
+                img.onload = function () {
+                  if (artSrc !== my) return;
+                  try {
+                    var s = 512, cv = document.createElement('canvas');
+                    cv.width = cv.height = s;
+                    var w = img.naturalWidth, h = img.naturalHeight, m = Math.min(w, h);
+                    cv.getContext('2d').drawImage(img, (w - m) / 2, (h - m) / 2, m, m, 0, 0, s, s);
+                    artB64 = cv.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
+                    artVer++; schedule();
+                  } catch (e) {}
+                };
+                img.src = src;
               };
+
+              var push = function () {
+                timer = 0;
+                var el = lastEl;
+                if (!el) return;
+                var p = {
+                  title: txt('pt') || (meta && meta.title) || 'OPS Music',
+                  artist: txt('ps') || (meta && meta.artist) || 'OPS Music',
+                  album: '',
+                  playing: !el.paused && !el.ended,
+                  position: Math.round((el.currentTime || 0) * 1000),
+                  duration: isFinite(el.duration) ? Math.round(el.duration * 1000) : 0
+                };
+                if (sentVer !== artVer) { p.art = artB64; sentVer = artVer; }
+                try { OM.update(p); } catch (e) {}
+              };
+              var schedule = function () { if (!timer) timer = setTimeout(push, 120); };
+
               var shim = {
                 get metadata() { return meta; },
-                set metadata(m) { meta = m; pushMeta(); },
-                get playbackState() { return state; },
-                set playbackState(s) { state = s; try { MS.setPlaybackState({ playbackState: s }); } catch (e) {} },
-                setActionHandler: function (a, f) {
-                  try {
-                    MS.setActionHandler({ action: a }, f ? function (d) { try { f(d || { action: a }); } catch (e) {} } : null);
-                  } catch (e) {}
-                },
-                setPositionState: function (p) { try { if (p) MS.setPositionState(p); } catch (e) {} }
+                set metadata(m) { meta = m; loadArt(); schedule(); },
+                playbackState: 'none',
+                setActionHandler: function (a, f) { handlers[a] = f || null; },
+                setPositionState: function () {}
               };
               try { Object.defineProperty(navigator, 'mediaSession', { configurable: true, get: function () { return shim; } }); } catch (e) {}
+
+              try {
+                OM.addListener('mediaAction', function (ev) {
+                  var a = ev && ev.action, p = Number(ev && ev.position) || 0, h = handlers[a];
+                  try {
+                    if (h) h({ action: a, seekTime: p / 1000 });
+                    else if (a === 'seekto' && lastEl) lastEl.currentTime = p / 1000;
+                    else if (a === 'stop' && lastEl) lastEl.pause();
+                  } catch (e) {}
+                });
+              } catch (e) {}
 
               var track = function (el) {
                 if (el.__ops || el.tagName === 'VIDEO') return;
                 el.__ops = 1;
-                var pos = function () {
-                  try {
-                    if (isFinite(el.duration) && el.duration > 0)
-                      MS.setPositionState({ duration: el.duration, playbackRate: el.playbackRate || 1, position: Math.min(el.currentTime || 0, el.duration) });
-                  } catch (e) {}
-                };
-                var play = function () { shim.playbackState = 'playing'; pushMeta(); pos(); };
-                el.addEventListener('play', play);
-                el.addEventListener('playing', play);
-                el.addEventListener('pause', function () { if (!el.ended) { shim.playbackState = 'paused'; pos(); } });
-                el.addEventListener('ended', function () { setTimeout(function () { if (el.paused) shim.playbackState = 'paused'; }, 1500); });
-                el.addEventListener('seeked', pos);
-                el.addEventListener('loadedmetadata', pos);
+                ['play', 'playing', 'pause', 'seeked', 'loadedmetadata', 'durationchange', 'emptied', 'ratechange', 'ended']
+                  .forEach(function (ev) { el.addEventListener(ev, schedule); });
+                el.addEventListener('timeupdate', function () {
+                  var n = Date.now();
+                  if (n - lastTick > 10000) { lastTick = n; schedule(); }
+                });
               };
               var _play = HTMLMediaElement.prototype.play;
-              HTMLMediaElement.prototype.play = function () { try { track(this); } catch (e) {} return _play.apply(this, arguments); };
+              HTMLMediaElement.prototype.play = function () {
+                try { lastEl = this; track(this); schedule(); } catch (e) {}
+                return _play.apply(this, arguments);
+              };
+            }
+
+            /* ---------- 3) "Phone ke gaane": scan + choose songs ---------- */
+            var OS = plug(/^OpsMedia$/);
+            if (OS) {
+              var KEY = 'ops_added_uris';
+              var getAdded = function () { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { return []; } };
+              var setAdded = function (a) { try { localStorage.setItem(KEY, JSON.stringify(a)); } catch (e) {} };
+              var el = function (tag, css, text) {
+                var e = document.createElement(tag);
+                if (css) e.style.cssText = css;
+                if (text != null) e.textContent = text;
+                return e;
+              };
+              var BTN = 'border:0;border-radius:12px;padding:11px 14px;font:inherit;color:#fff;background:rgba(255,255,255,.12)';
+              var BTNP = 'border:0;border-radius:12px;padding:11px 14px;font:inherit;font-weight:600;color:#fff;background:#6c5ce7';
+              var fmtDur = function (ms) { var s = Math.round((ms || 0) / 1000); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); };
+              var mbs = function (n) { return (n / 1048576).toFixed(1) + ' MB'; };
+              var conv = function (u) {
+                try { if (C.convertFileSrc) return C.convertFileSrc(u); } catch (e) {}
+                return location.origin + u.replace('content:/', '/_capacitor_content_');
+              };
+
+              var sheetOpen = false;
+              var openSheet = function (input) {
+                if (sheetOpen) return;
+                sheetOpen = true;
+                var items = [], sel = {}, added = {}, busy = false;
+                getAdded().forEach(function (u) { added[u] = 1; });
+
+                var root = el('div', 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483000;display:flex;flex-direction:column;background:rgba(8,8,14,.97);color:#fff;font:15px/1.35 system-ui,sans-serif;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)');
+                var head = el('div', 'display:flex;align-items:center;gap:8px;padding:14px 16px 8px');
+                var title = el('div', 'flex:1;font-size:18px;font-weight:600', 'Phone ke gaane');
+                var xBtn = el('button', BTN, '\u2715');
+                head.appendChild(title); head.appendChild(xBtn);
+
+                var bar = el('div', 'display:flex;gap:8px;padding:0 16px 8px');
+                var q = el('input', 'flex:1;min-width:0;border:0;border-radius:12px;padding:11px 14px;font:inherit;color:#fff;background:rgba(255,255,255,.1)');
+                q.type = 'text'; q.placeholder = 'Search';
+                var allBtn = el('button', BTN, 'Sab chuno');
+                var noneBtn = el('button', BTN, 'Saaf');
+                bar.appendChild(q); bar.appendChild(allBtn); bar.appendChild(noneBtn);
+
+                var stat = el('div', 'padding:0 16px 6px;font-size:13px;opacity:.75;min-height:18px', '');
+                var list = el('div', 'flex:1;overflow-y:auto;padding:0 8px');
+                var foot = el('div', 'display:flex;gap:8px;padding:10px 16px 14px;border-top:1px solid rgba(255,255,255,.1)');
+                var picker = el('button', BTN, 'File picker se chuno');
+                var addBtn = el('button', 'flex:1;' + BTNP, 'Add karo (0)');
+                var retry = el('button', BTN, 'Dobara scan'); retry.style.display = 'none';
+                foot.appendChild(picker); foot.appendChild(retry); foot.appendChild(addBtn);
+                [head, bar, stat, list, foot].forEach(function (n) { root.appendChild(n); });
+                (document.body || document.documentElement).appendChild(root);
+
+                var close = function () { sheetOpen = false; try { root.remove(); } catch (e) {} };
+                var count = function () { var n = 0, sz = 0; items.forEach(function (it) { if (sel[it.uri]) { n++; sz += it.size || 0; } }); return { n: n, sz: sz }; };
+                var refreshFoot = function () {
+                  var c = count();
+                  addBtn.textContent = 'Add karo (' + c.n + (c.n ? ' \u00B7 ' + mbs(c.sz) : '') + ')';
+                  if (!busy) stat.textContent = c.sz > 1073741824 ? 'Bahut zyada gaane hain (1 GB se upar) - kam chuno, warna phone dheema ho sakta hai' : (items.length ? items.length + ' gaane mile' : stat.textContent);
+                  stat.style.color = c.sz > 1073741824 ? '#ffb454' : '';
+                };
+                var render = function () {
+                  while (list.firstChild) list.removeChild(list.firstChild);
+                  var f = q.value.toLowerCase(), shown = 0;
+                  for (var i = 0; i < items.length; i++) {
+                    var it = items[i];
+                    var hay = ((it.title || '') + ' ' + (it.artist || '') + ' ' + (it.name || '')).toLowerCase();
+                    if (f && hay.indexOf(f) < 0) continue;
+                    if (shown >= 300) { list.appendChild(el('div', 'padding:12px;opacity:.6;text-align:center', 'Aur gaane hain - search karo')); break; }
+                    shown++;
+                    (function (it) {
+                      var row = el('div', 'display:flex;align-items:center;gap:12px;padding:10px 8px;border-radius:12px');
+                      var cb = el('input'); cb.type = 'checkbox'; cb.checked = !!sel[it.uri];
+                      var tx = el('div', 'flex:1;min-width:0');
+                      tx.appendChild(el('div', 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis', it.title || it.name || 'Gaana'));
+                      tx.appendChild(el('div', 'font-size:12px;opacity:.65;white-space:nowrap;overflow:hidden;text-overflow:ellipsis',
+                        (it.artist && it.artist !== '<unknown>' ? it.artist + ' \u00B7 ' : '') + fmtDur(it.dur) + ' \u00B7 ' + mbs(it.size || 0) + (added[it.uri] ? ' \u00B7 \u2713 add ho chuka' : '')));
+                      row.appendChild(cb); row.appendChild(tx);
+                      row.addEventListener('click', function (e) {
+                        if (e && e.target === cb) { sel[it.uri] = cb.checked; } else { cb.checked = !cb.checked; sel[it.uri] = cb.checked; }
+                        refreshFoot();
+                      });
+                      list.appendChild(row);
+                    })(it);
+                  }
+                  refreshFoot();
+                };
+                var scan = function () {
+                  retry.style.display = 'none';
+                  stat.textContent = 'Gaane dhundh raha hun...';
+                  OS.scanAudio().then(function (r) {
+                    items = JSON.parse((r && r.json) || '[]');
+                    stat.textContent = items.length ? '' : 'Koi gaana nahi mila';
+                    render();
+                  }, function (e) {
+                    var m = String((e && e.message) || e);
+                    if (m.indexOf('NO_PERMISSION') >= 0) { stat.textContent = 'Gaane padhne ki permission chahiye. "Allow" dabao, phir "Dobara scan" dabao.'; retry.style.display = ''; }
+                    else stat.textContent = 'Scan fail: ' + m;
+                  });
+                };
+
+                q.addEventListener('input', render);
+                xBtn.addEventListener('click', close);
+                retry.addEventListener('click', scan);
+                allBtn.addEventListener('click', function () { items.forEach(function (it) { if (!added[it.uri]) sel[it.uri] = true; }); render(); });
+                noneBtn.addEventListener('click', function () { sel = {}; render(); });
+                picker.addEventListener('click', function () { close(); _inputClick.call(input); });
+                addBtn.addEventListener('click', async function () {
+                  if (busy) return;
+                  var chosen = items.filter(function (it) { return sel[it.uri]; });
+                  if (!chosen.length) { stat.textContent = 'Pehle gaane chuno'; return; }
+                  busy = true; addBtn.disabled = true;
+                  var files = [], done = 0, failed = 0, idx = 0;
+                  var worker = async function () {
+                    while (idx < chosen.length) {
+                      var it = chosen[idx++];
+                      try {
+                        var r = await fetch(conv(it.uri));
+                        if (!r.ok) throw new Error('HTTP ' + r.status);
+                        var b = await r.blob();
+                        files.push({ i: idx, f: new File([b], it.name || (it.title + '.mp3'), { type: it.mime || b.type || 'audio/mpeg' }), uri: it.uri });
+                      } catch (e) { failed++; }
+                      done++;
+                      stat.textContent = 'Load ho raha hai ' + done + '/' + chosen.length;
+                    }
+                  };
+                  await Promise.all([worker(), worker(), worker()]);
+                  if (!files.length) { busy = false; addBtn.disabled = false; stat.textContent = 'Gaane load nahi hue. "File picker se chuno" try karo.'; return; }
+                  files.sort(function (a, b) { return a.i - b.i; });
+                  try {
+                    var dt = new DataTransfer();
+                    files.forEach(function (x) { dt.items.add(x.f); });
+                    input.files = dt.files;
+                    var all = getAdded(); files.forEach(function (x) { if (all.indexOf(x.uri) < 0) all.push(x.uri); }); setAdded(all);
+                    close();
+                    input.dispatchEvent(new Event('change', { bubbles: true }));
+                    if (failed) say(failed + ' gaane load nahi hue', 4000);
+                  } catch (e) { busy = false; addBtn.disabled = false; stat.textContent = 'Add fail: ' + ((e && e.message) || e); }
+                });
+                scan();
+              };
+
+              var _inputClick = HTMLInputElement.prototype.click;
+              HTMLInputElement.prototype.click = function () {
+                try {
+                  if (this.type === 'file' && /audio/.test(this.accept || '')) { openSheet(this); return; }
+                } catch (e) {}
+                return _inputClick.apply(this, arguments);
+              };
             }
           })();
           EOF_JS
@@ -378,8 +925,12 @@ jobs:
           open(p, 'w', encoding='utf-8').write(s)
           p = 'android/app/src/main/AndroidManifest.xml'
           s = open(p, encoding='utf-8').read()
-          names = ['POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'WAKE_LOCK']
+          assert '</application>' in s and '</manifest>' in s
+          names = ['POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'WAKE_LOCK', 'READ_MEDIA_AUDIO']
           add = ''.join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in names)
+          add += '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n'
+          svc = '        <service android:name="com.opsmusic.app.OpsMediaService" android:exported="false" android:foregroundServiceType="mediaPlayback" />\n'
+          s = s.replace('</application>', svc + '    </application>')
           s = s.replace('</manifest>', add + '</manifest>')
           open(p, 'w', encoding='utf-8').write(s)
           print('patched index.html and manifest')
