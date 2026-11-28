@@ -24,6 +24,38 @@ jobs:
           npx cap init "OPS Music" com.opsmusic.app --web-dir=www
           npx cap add android
           npx cap sync android
+      - name: Set app icon and splash
+        continue-on-error: true
+        run: |
+          pip install pillow
+          python3 - <<'PY'
+          from PIL import Image
+          import os, glob
+          res = 'android/app/src/main/res'
+          src = Image.open('icon-512.png').convert('RGB')
+          BG = (8, 8, 14)
+          legacy = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
+          fore = {'mdpi': 108, 'hdpi': 162, 'xhdpi': 216, 'xxhdpi': 324, 'xxxhdpi': 432}
+          for d in legacy:
+              p = res + '/mipmap-' + d
+              os.makedirs(p, exist_ok=True)
+              im = src.resize((legacy[d], legacy[d]), Image.LANCZOS)
+              im.save(p + '/ic_launcher.png')
+              im.save(p + '/ic_launcher_round.png')
+              src.resize((fore[d], fore[d]), Image.LANCZOS).save(p + '/ic_launcher_foreground.png')
+          os.makedirs(res + '/values', exist_ok=True)
+          open(res + '/values/ic_launcher_background.xml', 'w').write(
+              '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
+              '    <color name="ic_launcher_background">#08080E</color>\n</resources>\n')
+          for f in glob.glob(res + '/drawable*/splash.png'):
+              w, h = Image.open(f).size
+              bg = Image.new('RGB', (w, h), BG)
+              s = int(min(w, h) * 0.22)
+              ic = src.resize((s, s), Image.LANCZOS)
+              bg.paste(ic, ((w - s) // 2, (h - s) // 2))
+              bg.save(f)
+          print('icon + splash done')
+          PY
       - name: Build APK
         run: |
           cd android
