@@ -24,6 +24,10 @@ jobs:
           npx cap init "OPS Music" com.opsmusic.app --web-dir=www
           npx cap add android
           npx cap sync android
+      - name: Use fixed signing key
+        run: |
+          mkdir -p ~/.android
+          if [ -f debug.keystore ]; then cp debug.keystore ~/.android/debug.keystore; fi
       - name: Set app icon and splash
         continue-on-error: true
         run: |
@@ -56,12 +60,342 @@ jobs:
               bg.save(f)
           print('icon + splash done')
           PY
-      - name: Build APK
+      - name: Build BASIC APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
+          mkdir -p ../basic
+          cp app/build/outputs/apk/debug/app-debug.apk ../basic/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: OPS-Music-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: OPS-Music-BASIC
+          path: basic/app-debug.apk
+      - name: Build NEW APK (video save + notification controls)
+        id: full
+        continue-on-error: true
+        run: |
+          npm i @capgo/capacitor-media-session@7
+          JAVA_DIR=$(dirname "$(find android/app/src/main/java -name MainActivity.java | head -n 1)")
+          cat > "$JAVA_DIR/OpsSaverPlugin.java" <<'EOF_SAVER'
+          package com.opsmusic.app;
+
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          import java.io.OutputStream;
+
+          @CapacitorPlugin(name = "OpsSaver")
+          public class OpsSaverPlugin extends Plugin {
+              private OutputStream out;
+              private Uri uri;
+              private ContentResolver cr;
+
+              @PluginMethod
+              public void begin(PluginCall call) {
+                  try {
+                      discard();
+                      if (Build.VERSION.SDK_INT < 29) {
+                          call.reject("Android 10 ya usse naya chahiye");
+                          return;
+                      }
+                      String name = call.getString("name", "ops-music.mp4");
+                      String mime = call.getString("mime", "video/mp4");
+                      String kind = call.getString("kind", "video");
+                      cr = getContext().getContentResolver();
+                      ContentValues v = new ContentValues();
+                      v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                      v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                      v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                      Uri base;
+                      if ("video".equals(kind)) {
+                          v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/OPS Music");
+                          base = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                      } else {
+                          v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/OPS Music");
+                          base = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                      }
+                      uri = cr.insert(base, v);
+                      if (uri == null) {
+                          call.reject("File banane mein dikkat");
+                          return;
+                      }
+                      out = cr.openOutputStream(uri);
+                      if (out == null) {
+                          discard();
+                          call.reject("File khul nahi payi");
+                          return;
+                      }
+                      call.resolve();
+                  } catch (Exception e) {
+                      discard();
+                      call.reject(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              @PluginMethod
+              public void append(PluginCall call) {
+                  try {
+                      if (out == null) {
+                          call.reject("Save shuru nahi hua");
+                          return;
+                      }
+                      String d = call.getString("data", "");
+                      out.write(Base64.decode(d, Base64.DEFAULT));
+                      call.resolve();
+                  } catch (Exception e) {
+                      discard();
+                      call.reject(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              @PluginMethod
+              public void finish(PluginCall call) {
+                  try {
+                      if (out == null || uri == null) {
+                          call.reject("Save shuru nahi hua");
+                          return;
+                      }
+                      out.flush();
+                      out.close();
+                      out = null;
+                      ContentValues v = new ContentValues();
+                      v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                      cr.update(uri, v, null, null);
+                      JSObject r = new JSObject();
+                      r.put("uri", uri.toString());
+                      uri = null;
+                      call.resolve(r);
+                  } catch (Exception e) {
+                      discard();
+                      call.reject(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              @PluginMethod
+              public void abort(PluginCall call) {
+                  discard();
+                  call.resolve();
+              }
+
+              private void discard() {
+                  try {
+                      if (out != null) out.close();
+                  } catch (Exception ignored) {
+                  }
+                  out = null;
+                  if (uri != null && cr != null) {
+                      try {
+                          cr.delete(uri, null, null);
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  uri = null;
+              }
+          }
+          EOF_SAVER
+          cat > "$JAVA_DIR/MainActivity.java" <<'EOF_MAIN'
+          package com.opsmusic.app;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+
+          import androidx.core.app.ActivityCompat;
+
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(OpsSaverPlugin.class);
+                  super.onCreate(savedInstanceState);
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      try {
+                          if (ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                              ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4242);
+                          }
+                      } catch (Exception ignored) {
+                      }
+                  }
+              }
+          }
+          EOF_MAIN
+          cat > www/ops-native.js <<'EOF_JS'
+          /* OPS Music - Android-only helpers (injected by the APK build, not used in the browser) */
+          (function () {
+            'use strict';
+            var C = window.Capacitor;
+            var native = false;
+            try { native = !!(C && (C.isNativePlatform ? C.isNativePlatform() : (C.getPlatform && C.getPlatform() !== 'web'))); } catch (e) {}
+            if (!native) return;
+
+            function plug(re) {
+              var H = C.PluginHeaders || [], n = null, i;
+              for (i = 0; i < H.length; i++) { if (re.test(H[i].name)) { n = H[i].name; break; } }
+              if (!n) return null;
+              try { if (C.Plugins && C.Plugins[n]) return C.Plugins[n]; } catch (e) {}
+              try { if (C.registerPlugin) return C.registerPlugin(n); } catch (e) {}
+              return null;
+            }
+
+            /* ---------- small on-screen message ---------- */
+            var tEl, tT;
+            function say(msg, ms) {
+              try {
+                if (!tEl) {
+                  tEl = document.createElement('div');
+                  tEl.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 90px);max-width:88vw;padding:10px 16px;border-radius:14px;background:rgba(20,20,28,.92);color:#fff;font:14px/1.35 system-ui,sans-serif;z-index:2147483647;pointer-events:none;text-align:center;box-shadow:0 4px 20px rgba(0,0,0,.5);transition:opacity .2s';
+                  (document.body || document.documentElement).appendChild(tEl);
+                }
+                tEl.textContent = msg; tEl.style.opacity = '1';
+                clearTimeout(tT);
+                if (ms) tT = setTimeout(function () { tEl.style.opacity = '0'; }, ms);
+              } catch (e) {}
+            }
+
+            /* ---------- 1) video / file save into the phone's gallery ---------- */
+            var blobs = new Map();
+            var _cou = URL.createObjectURL.bind(URL), _rev = URL.revokeObjectURL.bind(URL);
+            URL.createObjectURL = function (o) {
+              var u = _cou(o);
+              try { if (o instanceof Blob) blobs.set(u, o); } catch (e) {}
+              return u;
+            };
+            URL.revokeObjectURL = function (u) {
+              setTimeout(function () { blobs.delete(u); }, 120000);
+              return _rev(u);
+            };
+
+            function readB64(part) {
+              return new Promise(function (res, rej) {
+                var r = new FileReader();
+                r.onload = function () { res(String(r.result).split(',')[1] || ''); };
+                r.onerror = function () { rej(r.error || new Error('read failed')); };
+                r.readAsDataURL(part);
+              });
+            }
+
+            var saving = false;
+            async function saveBlob(b, name) {
+              var S = plug(/^OpsSaver$/);
+              if (!S) { say('Save plugin nahi mila', 5000); return; }
+              if (saving) { say('Pehla save abhi chal raha hai', 3000); return; }
+              saving = true;
+              var mime = (b.type || 'video/mp4').split(';')[0];
+              var isVid = mime.indexOf('video/') === 0;
+              try {
+                say('Saving 0%');
+                await S.begin({ name: name, mime: mime, kind: isVid ? 'video' : 'file' });
+                var CH = 1572864, off = 0;
+                while (off < b.size) {
+                  var data = await readB64(b.slice(off, off + CH));
+                  await S.append({ data: data });
+                  off += CH;
+                  say('Saving ' + Math.min(100, Math.round(off * 100 / b.size)) + '%');
+                }
+                await S.finish();
+                say('Saved: ' + (isVid ? 'Movies/OPS Music/' : 'Download/OPS Music/') + name, 6000);
+              } catch (e) {
+                try { await S.abort(); } catch (_) {}
+                say('Save fail: ' + ((e && e.message) || e), 7000);
+              }
+              saving = false;
+            }
+
+            var _click = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function () {
+              try {
+                if (this.download && /^blob:/.test(this.href)) {
+                  var b = blobs.get(this.href);
+                  if (b) { saveBlob(b, this.download); return; }
+                }
+              } catch (e) {}
+              return _click.apply(this, arguments);
+            };
+
+            /* ---------- 2) notification controls + background playback ---------- */
+            var MS = plug(/^MediaSession$/i) || plug(/mediasession/i);
+            if (MS) {
+              var meta = null, state = 'none';
+              var pushMeta = function () {
+                if (!meta) return;
+                try { MS.setMetadata({ title: String(meta.title || ''), artist: String(meta.artist || ''), album: String(meta.album || '') }); } catch (e) {}
+              };
+              var shim = {
+                get metadata() { return meta; },
+                set metadata(m) { meta = m; pushMeta(); },
+                get playbackState() { return state; },
+                set playbackState(s) { state = s; try { MS.setPlaybackState({ playbackState: s }); } catch (e) {} },
+                setActionHandler: function (a, f) {
+                  try {
+                    MS.setActionHandler({ action: a }, f ? function (d) { try { f(d || { action: a }); } catch (e) {} } : null);
+                  } catch (e) {}
+                },
+                setPositionState: function (p) { try { if (p) MS.setPositionState(p); } catch (e) {} }
+              };
+              try { Object.defineProperty(navigator, 'mediaSession', { configurable: true, get: function () { return shim; } }); } catch (e) {}
+
+              var track = function (el) {
+                if (el.__ops || el.tagName === 'VIDEO') return;
+                el.__ops = 1;
+                var pos = function () {
+                  try {
+                    if (isFinite(el.duration) && el.duration > 0)
+                      MS.setPositionState({ duration: el.duration, playbackRate: el.playbackRate || 1, position: Math.min(el.currentTime || 0, el.duration) });
+                  } catch (e) {}
+                };
+                var play = function () { shim.playbackState = 'playing'; pushMeta(); pos(); };
+                el.addEventListener('play', play);
+                el.addEventListener('playing', play);
+                el.addEventListener('pause', function () { if (!el.ended) { shim.playbackState = 'paused'; pos(); } });
+                el.addEventListener('ended', function () { setTimeout(function () { if (el.paused) shim.playbackState = 'paused'; }, 1500); });
+                el.addEventListener('seeked', pos);
+                el.addEventListener('loadedmetadata', pos);
+              };
+              var _play = HTMLMediaElement.prototype.play;
+              HTMLMediaElement.prototype.play = function () { try { track(this); } catch (e) {} return _play.apply(this, arguments); };
+            }
+          })();
+          EOF_JS
+          python3 - <<'PY'
+          p = 'www/index.html'
+          s = open(p, encoding='utf-8').read()
+          assert '<head>' in s
+          s = s.replace('<head>', '<head>\n<script src="ops-native.js"></script>', 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          names = ['POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'WAKE_LOCK']
+          add = ''.join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in names)
+          s = s.replace('</manifest>', add + '</manifest>')
+          open(p, 'w', encoding='utf-8').write(s)
+          print('patched index.html and manifest')
+          PY
+          npx cap sync android
+          cd android
+          ./gradlew assembleDebug
+          mkdir -p ../new
+          cp app/build/outputs/apk/debug/app-debug.apk ../new/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: steps.full.outcome == 'success'
+        with:
+          name: OPS-Music-NEW
+          path: new/app-debug.apk
+      - name: NEW build failed
+        if: steps.full.outcome == 'failure'
+        run: |
+          echo "NEW build fail hua. BASIC APK upar upload ho chuki hai. Upar wale laal step ka error mujhe bhejo."
+          exit 1
