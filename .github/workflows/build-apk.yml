@@ -218,6 +218,7 @@ jobs:
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
           import android.os.Build;
+          import android.os.SystemClock;
           import android.provider.MediaStore;
           import android.util.Base64;
 
@@ -255,12 +256,25 @@ jobs:
               public void update(PluginCall call) {
                   try {
                       JSObject d = call.getData();
+                      if (OpsMediaService.nativeMode) {
+                          // Native player chal raha hai. App ne gaana chala diya to native band; warna app ke idle updates ignore.
+                          if (d.optBoolean("playing", false)) {
+                              OpsMediaService.releaseFromJs();
+                          } else {
+                              call.resolve();
+                              return;
+                          }
+                      }
                       OpsMediaService.sTitle = d.optString("title", "OPS Music");
                       OpsMediaService.sArtist = d.optString("artist", "");
                       OpsMediaService.sAlbum = d.optString("album", "");
                       OpsMediaService.sPlaying = d.optBoolean("playing", false);
                       OpsMediaService.sPos = (long) d.optDouble("position", 0);
                       OpsMediaService.sDur = (long) d.optDouble("duration", 0);
+                      OpsMediaService.sPosAt = SystemClock.elapsedRealtime();
+                      OpsMediaService.sRate = (float) d.optDouble("rate", 1.0);
+                      if (OpsMediaService.sRate <= 0f) OpsMediaService.sRate = 1f;
+                      if (d.has("qpos")) OpsMediaService.sQ.pos = d.optInt("qpos", OpsMediaService.sQ.pos);
                       if (d.has("art")) {
                           String a = d.optString("art", "");
                           Bitmap bm = null;
@@ -269,6 +283,7 @@ jobs:
                               bm = BitmapFactory.decodeByteArray(b, 0, b.length);
                           }
                           OpsMediaService.sArt = bm;
+                          if (d.optBoolean("artIsIcon", false)) OpsMediaService.sIcon = bm;
                       }
                       Context ctx = getContext();
                       if (OpsMediaService.inst != null) {
@@ -280,6 +295,43 @@ jobs:
                   } catch (Exception e) {
                       call.reject(String.valueOf(e.getMessage()));
                   }
+              }
+
+              /** App ka play-order (JSON text): app band hone par native player isi se agla gaana chunta hai. */
+              @PluginMethod
+              public void setQueue(PluginCall call) {
+                  try {
+                      String js = call.getData().optString("queue", "");
+                      if (js.length() > 0) OpsMediaService.sQ.load(js);
+                      call.resolve();
+                  } catch (Exception e) {
+                      call.reject(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              /** App dobara khuli: kya native player chal raha hai? (sab values text mein) */
+              @PluginMethod
+              public void getState(PluginCall call) {
+                  try {
+                      boolean active = OpsMediaService.nativeMode;
+                      OpsQueue.Item it = active ? OpsMediaService.sQ.get(OpsMediaService.sQ.pos) : null;
+                      JSObject r = new JSObject();
+                      r.put("active", (active && it != null) ? "true" : "false");
+                      r.put("playing", (OpsMediaService.sPlaying || OpsMediaService.wantPlay) ? "true" : "false");
+                      r.put("pos", String.valueOf(OpsMediaService.curPos()));
+                      r.put("name", it == null ? "" : it.name);
+                      r.put("size", it == null ? "0" : String.valueOf(it.size));
+                      call.resolve(r);
+                  } catch (Exception e) {
+                      call.reject(String.valueOf(e.getMessage()));
+                  }
+              }
+
+              /** App ne gaana apne haath mein le liya: native player band. */
+              @PluginMethod
+              public void release(PluginCall call) {
+                  OpsMediaService.releaseFromJs();
+                  call.resolve();
               }
 
               @PluginMethod
@@ -398,16 +450,34 @@ jobs:
           import android.app.NotificationManager;
           import android.app.PendingIntent;
           import android.app.Service;
+          import android.content.ContentUris;
           import android.content.Context;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
+          import android.database.Cursor;
           import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.media.AudioAttributes;
+          import android.media.AudioManager;
           import android.media.MediaMetadata;
+          import android.media.MediaMetadataRetriever;
+          import android.media.MediaPlayer;
           import android.media.session.MediaSession;
           import android.media.session.PlaybackState;
+          import android.net.Uri;
           import android.os.Build;
+          import android.os.Handler;
           import android.os.IBinder;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.os.SystemClock;
+          import android.provider.MediaStore;
 
+          /**
+           * Notification + lock-screen controls (foreground service) aur "native player".
+           * Jab app khula hai: gaana WebView mein chalta hai (visuals ke saath), ye service sirf notification dikhati hai.
+           * Jab app band / recents se hata di jaye: ye service gaana apne MediaPlayer se aage chalati hai.
+           */
           public class OpsMediaService extends Service {
               static final String CH = "ops_music_playback";
               static final int NID = 4711;
@@ -422,11 +492,35 @@ jobs:
               static String sArtist = "";
               static String sAlbum = "";
               static Bitmap sArt;
+              static Bitmap sIcon;
               static boolean sPlaying;
               static long sPos;
+              static long sPosAt;
               static long sDur;
+              static float sRate = 1f;
+
+              /** true = abhi native player gaana chala raha hai (app band hai ya handback baki hai) */
+              static volatile boolean nativeMode;
+              static volatile boolean wantPlay;
+              static final OpsQueue sQ = new OpsQueue();
+              private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
               private MediaSession session;
+              private MediaPlayer mp;
+              private boolean mpReady;
+              private boolean lostFocusPause;
+              private int token;
+              private int failStreak;
+
+              static long curPos() {
+                  long p = sPos;
+                  if (sPlaying) {
+                      float r = nativeMode ? 1f : sRate;
+                      p += (long) ((SystemClock.elapsedRealtime() - sPosAt) * r);
+                  }
+                  if (sDur > 0 && p > sDur) p = sDur;
+                  return p < 0 ? 0 : p;
+              }
 
               static void refresh() {
                   OpsMediaService s = inst;
@@ -435,7 +529,30 @@ jobs:
 
               static void shutdown() {
                   OpsMediaService s = inst;
-                  if (s != null) s.stopSelf();
+                  if (s != null) {
+                      s.endNative(false);
+                      s.stopSelf();
+                  }
+              }
+
+              /** App band ho rahi hai: gaana native player ko de do. */
+              static void takeOver() {
+                  OpsMediaService s = inst;
+                  if (s == null || nativeMode) return;
+                  s.beginNative();
+              }
+
+              /** App wapas khuli aur usne gaana apne haath mein le liya: native player band. */
+              static void releaseFromJs() {
+                  nativeMode = false;
+                  wantPlay = false;
+                  MAIN.post(new Runnable() {
+                      @Override
+                      public void run() {
+                          OpsMediaService s = inst;
+                          if (s != null) s.endNative(false);
+                      }
+                  });
               }
 
               @Override
@@ -454,32 +571,32 @@ jobs:
                       session.setCallback(new MediaSession.Callback() {
                           @Override
                           public void onPlay() {
-                              OpsMediaPlugin.emit("play", -1);
+                              route("play", -1);
                           }
 
                           @Override
                           public void onPause() {
-                              OpsMediaPlugin.emit("pause", -1);
+                              route("pause", -1);
                           }
 
                           @Override
                           public void onSkipToNext() {
-                              OpsMediaPlugin.emit("nexttrack", -1);
+                              route("nexttrack", -1);
                           }
 
                           @Override
                           public void onSkipToPrevious() {
-                              OpsMediaPlugin.emit("previoustrack", -1);
+                              route("previoustrack", -1);
                           }
 
                           @Override
                           public void onStop() {
-                              OpsMediaPlugin.emit("stop", -1);
+                              route("stop", -1);
                           }
 
                           @Override
                           public void onSeekTo(long pos) {
-                              OpsMediaPlugin.emit("seekto", pos);
+                              route("seekto", pos);
                           }
                       });
                       session.setActive(true);
@@ -491,14 +608,333 @@ jobs:
               @Override
               public int onStartCommand(Intent intent, int flags, int startId) {
                   String a = intent == null ? null : intent.getAction();
-                  if (A_PLAY.equals(a)) OpsMediaPlugin.emit("play", -1);
-                  else if (A_PAUSE.equals(a)) OpsMediaPlugin.emit("pause", -1);
-                  else if (A_NEXT.equals(a)) OpsMediaPlugin.emit("nexttrack", -1);
-                  else if (A_PREV.equals(a)) OpsMediaPlugin.emit("previoustrack", -1);
-                  else if (A_STOP.equals(a)) OpsMediaPlugin.emit("stop", -1);
+                  if (A_PLAY.equals(a)) route("play", -1);
+                  else if (A_PAUSE.equals(a)) route("pause", -1);
+                  else if (A_NEXT.equals(a)) route("nexttrack", -1);
+                  else if (A_PREV.equals(a)) route("previoustrack", -1);
+                  else if (A_STOP.equals(a)) route("stop", -1);
                   render();
                   return START_NOT_STICKY;
               }
+
+              /** Button dabane par: native mode mein khud sambhalo, warna app (JS) ko batao. */
+              private void route(String act, long pos) {
+                  if (!nativeMode) {
+                      OpsMediaPlugin.emit(act, pos);
+                      return;
+                  }
+                  if ("play".equals(act)) nPlay();
+                  else if ("pause".equals(act)) nPause();
+                  else if ("nexttrack".equals(act)) nNext();
+                  else if ("previoustrack".equals(act)) nPrev();
+                  else if ("seekto".equals(act)) nSeek(pos);
+                  else if ("stop".equals(act)) endNative(true);
+              }
+
+              // ------------------------------------------------------------------ native player
+
+              private void beginNative() {
+                  if (sQ.get(sQ.pos) == null) return; // app ne queue nahi bheji -> kuch nahi kar sakte
+                  long start = curPos();
+                  boolean play = sPlaying;
+                  nativeMode = true;
+                  wantPlay = play;
+                  failStreak = 0;
+                  startIndex(sQ.pos, start, play);
+              }
+
+              private void startIndex(int idx, long seekMs, boolean play) {
+                  releasePlayer();
+                  int n = sQ.size();
+                  OpsQueue.Item it = null;
+                  Uri u = null;
+                  int tries = 0;
+                  while (tries < n && idx >= 0) {
+                      it = sQ.get(idx);
+                      u = it == null ? null : resolve(it);
+                      if (u != null) break;
+                      idx = sQ.nextFrom(idx, true);
+                      seekMs = 0;
+                      tries++;
+                  }
+                  if (u == null || it == null) {
+                      sPlaying = false;
+                      wantPlay = false;
+                      sPos = 0;
+                      sPosAt = SystemClock.elapsedRealtime();
+                      render();
+                      return;
+                  }
+                  sQ.pos = idx;
+                  sTitle = it.title.length() > 0 ? it.title : it.name;
+                  sArtist = "OPS Music";
+                  sAlbum = "";
+                  sArt = sIcon;
+                  sDur = 0;
+                  sPos = seekMs;
+                  sPosAt = SystemClock.elapsedRealtime();
+                  sPlaying = false;
+                  wantPlay = play;
+                  final int my = ++token;
+                  final long seek = seekMs;
+                  try {
+                      MediaPlayer m = new MediaPlayer();
+                      mp = m;
+                      mpReady = false;
+                      m.setWakeMode(getApplicationContext(), PowerManager.PARTIAL_WAKE_LOCK);
+                      m.setAudioAttributes(new AudioAttributes.Builder()
+                              .setUsage(AudioAttributes.USAGE_MEDIA)
+                              .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                              .build());
+                      m.setDataSource(this, u);
+                      m.setLooping(sQ.loop == 2);
+                      m.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                          @Override
+                          public void onPrepared(MediaPlayer x) {
+                              if (my == token) onReady(seek);
+                          }
+                      });
+                      m.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                          @Override
+                          public void onCompletion(MediaPlayer x) {
+                              if (my == token) onDone();
+                          }
+                      });
+                      m.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                          @Override
+                          public boolean onError(MediaPlayer x, int what, int extra) {
+                              if (my == token) onFail();
+                              return true;
+                          }
+                      });
+                      m.prepareAsync();
+                  } catch (Exception e) {
+                      onFail();
+                      return;
+                  }
+                  loadArtAsync(it, u);
+                  render();
+              }
+
+              private void onReady(long seek) {
+                  failStreak = 0;
+                  mpReady = true;
+                  try {
+                      int d = mp.getDuration();
+                      sDur = d > 0 ? d : 0;
+                      if (seek > 0 && (sDur == 0 || seek < sDur)) mp.seekTo((int) seek);
+                  } catch (Exception ignored) {
+                  }
+                  if (wantPlay) {
+                      nPlay();
+                  } else {
+                      sPlaying = false;
+                      sPos = seek;
+                      sPosAt = SystemClock.elapsedRealtime();
+                      render();
+                  }
+              }
+
+              private void onDone() {
+                  int n = sQ.nextFrom(sQ.pos, true);
+                  if (n < 0) startIndex(0, 0, false); // queue khatam: pehle gaane par ruk jao
+                  else startIndex(n, 0, true);
+              }
+
+              private void onFail() {
+                  failStreak++;
+                  int n = sQ.nextFrom(sQ.pos, true);
+                  if (n >= 0 && failStreak <= sQ.size()) {
+                      startIndex(n, 0, true);
+                  } else {
+                      sPlaying = false;
+                      wantPlay = false;
+                      render();
+                  }
+              }
+
+              private void nPlay() {
+                  wantPlay = true;
+                  if (mp == null || !mpReady) return;
+                  try {
+                      requestFocus();
+                      mp.start();
+                      sPos = mp.getCurrentPosition();
+                      sPosAt = SystemClock.elapsedRealtime();
+                      sPlaying = true;
+                  } catch (Exception ignored) {
+                  }
+                  render();
+              }
+
+              private void nPause() {
+                  wantPlay = false;
+                  if (mp == null || !mpReady) return;
+                  try {
+                      mp.pause();
+                      sPos = mp.getCurrentPosition();
+                      sPosAt = SystemClock.elapsedRealtime();
+                      sPlaying = false;
+                  } catch (Exception ignored) {
+                  }
+                  render();
+              }
+
+              private void nSeek(long pos) {
+                  if (mp == null || !mpReady) return;
+                  try {
+                      mp.seekTo((int) pos);
+                      sPos = pos;
+                      sPosAt = SystemClock.elapsedRealtime();
+                  } catch (Exception ignored) {
+                  }
+                  render();
+              }
+
+              private void nNext() {
+                  int n = sQ.nextFrom(sQ.pos, false);
+                  if (n >= 0) startIndex(n, 0, true);
+              }
+
+              private void nPrev() {
+                  try {
+                      if (mp != null && mpReady && mp.getCurrentPosition() > 3000) {
+                          nSeek(0);
+                          return;
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  int p = sQ.prevFrom(sQ.pos);
+                  if (p >= 0) startIndex(p, 0, true);
+              }
+
+              private void releasePlayer() {
+                  token++;
+                  MediaPlayer m = mp;
+                  mp = null;
+                  mpReady = false;
+                  if (m != null) {
+                      try {
+                          m.release();
+                      } catch (Exception ignored) {
+                      }
+                  }
+              }
+
+              private void endNative(boolean stopService) {
+                  releasePlayer();
+                  nativeMode = false;
+                  wantPlay = false;
+                  abandonFocus();
+                  if (stopService) {
+                      sPlaying = false;
+                      stopSelf();
+                  }
+              }
+
+              private final AudioManager.OnAudioFocusChangeListener afl = new AudioManager.OnAudioFocusChangeListener() {
+                  @Override
+                  public void onAudioFocusChange(int change) {
+                      if (!nativeMode) return;
+                      if (change == AudioManager.AUDIOFOCUS_LOSS) {
+                          nPause();
+                      } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                          if (sPlaying) {
+                              lostFocusPause = true;
+                              nPause();
+                          }
+                      } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
+                          if (lostFocusPause) {
+                              lostFocusPause = false;
+                              nPlay();
+                          }
+                      }
+                  }
+              };
+
+              private void requestFocus() {
+                  try {
+                      AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                      if (am != null) am.requestAudioFocus(afl, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              private void abandonFocus() {
+                  try {
+                      AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                      if (am != null) am.abandonAudioFocus(afl);
+                  } catch (Exception ignored) {
+                  }
+              }
+
+              /** App ke gaane ka naam + size se phone ki MediaStore mein asli file dhundho. */
+              private Uri resolve(OpsQueue.Item it) {
+                  if (it.uri != null) return it.uri;
+                  Cursor c = null;
+                  try {
+                      c = getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                              new String[]{MediaStore.Audio.Media._ID},
+                              MediaStore.Audio.Media.DISPLAY_NAME + "=? AND " + MediaStore.Audio.Media.SIZE + "=?",
+                              new String[]{it.name, String.valueOf(it.size)}, null);
+                      if (c != null && c.moveToNext()) {
+                          it.uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, c.getLong(0));
+                      }
+                  } catch (Exception ignored) {
+                  } finally {
+                      if (c != null) {
+                          try {
+                              c.close();
+                          } catch (Exception ignored) {
+                          }
+                      }
+                  }
+                  return it.uri;
+              }
+
+              /** Gaane ke andar ka cover (agar ho) alag thread mein nikalo. */
+              private void loadArtAsync(final OpsQueue.Item it, final Uri u) {
+                  final Context ctx = getApplicationContext();
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          Bitmap bm = null;
+                          MediaMetadataRetriever r = new MediaMetadataRetriever();
+                          try {
+                              r.setDataSource(ctx, u);
+                              byte[] b = r.getEmbeddedPicture();
+                              if (b != null && b.length > 200) {
+                                  BitmapFactory.Options o = new BitmapFactory.Options();
+                                  o.inJustDecodeBounds = true;
+                                  BitmapFactory.decodeByteArray(b, 0, b.length, o);
+                                  int s = 1;
+                                  while (o.outWidth / (s * 2) >= 512 && o.outHeight / (s * 2) >= 512) s *= 2;
+                                  BitmapFactory.Options o2 = new BitmapFactory.Options();
+                                  o2.inSampleSize = s;
+                                  bm = BitmapFactory.decodeByteArray(b, 0, b.length, o2);
+                              }
+                          } catch (Exception ignored) {
+                          } finally {
+                              try {
+                                  r.release();
+                              } catch (Exception ignored) {
+                              }
+                          }
+                          final Bitmap fb = bm;
+                          MAIN.post(new Runnable() {
+                              @Override
+                              public void run() {
+                                  if (nativeMode && sQ.get(sQ.pos) == it) {
+                                      sArt = fb != null ? fb : sIcon;
+                                      render();
+                                  }
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              // ------------------------------------------------------------------ notification
 
               void render() {
                   try {
@@ -516,7 +952,8 @@ jobs:
                                   | PlaybackState.ACTION_SEEK_TO | PlaybackState.ACTION_STOP;
                           PlaybackState.Builder pb = new PlaybackState.Builder();
                           pb.setActions(acts);
-                          pb.setState(sPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, sPos, sPlaying ? 1.0f : 0.0f);
+                          float speed = sPlaying ? (nativeMode ? 1.0f : sRate) : 0.0f;
+                          pb.setState(sPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, curPos(), speed);
                           session.setPlaybackState(pb.build());
                       }
                       ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).notify(NID, buildNotification());
@@ -568,14 +1005,19 @@ jobs:
                   return PendingIntent.getService(this, action.hashCode(), i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
               }
 
+              /** Recents se app hatane par service band NAHI karte - gaana native player le leta hai. */
               @Override
               public void onTaskRemoved(Intent rootIntent) {
                   super.onTaskRemoved(rootIntent);
-                  stopSelf();
+                  takeOver();
               }
 
               @Override
               public void onDestroy() {
+                  releasePlayer();
+                  abandonFocus();
+                  nativeMode = false;
+                  wantPlay = false;
                   try {
                       stopForeground(true);
                   } catch (Exception ignored) {
@@ -599,6 +1041,93 @@ jobs:
               }
           }
           EOF_SERVICE
+          cat > "$JAVA_DIR/OpsQueue.java" <<'EOF_QUEUE'
+          package com.opsmusic.app;
+
+          import android.net.Uri;
+
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.List;
+          import java.util.Map;
+          import java.util.Random;
+
+          /**
+           * Native player ki queue = app ke "play order" ki copy.
+           * App (JS) ye list bhejta hai; jab app band ho jata hai tab native player isi se agla gaana chunta hai.
+           * Isme Android ka koi API nahi (sirf Uri ka naam) taaki logic alag se test ho sake.
+           */
+          final class OpsQueue {
+              static final class Item {
+                  String name = "";
+                  long size;
+                  String title = "";
+                  Uri uri;
+              }
+
+              private final List<Item> items = new ArrayList<Item>();
+              private final Random rnd = new Random();
+              volatile int loop; // 0 band, 1 sab gaane repeat, 2 ek gaana repeat
+              volatile int shuf; // 0 band, 1 shuffle (order app ne de diya), 2 random
+              volatile int pos;  // abhi kaun sa gaana (items mein index)
+
+              synchronized void load(String json) throws Exception {
+                  JSONObject o = new JSONObject(json);
+                  Map<String, Uri> known = new HashMap<String, Uri>();
+                  for (Item it : items) {
+                      if (it.uri != null) known.put(it.name + "|" + it.size, it.uri);
+                  }
+                  List<Item> fresh = new ArrayList<Item>();
+                  JSONArray a = o.optJSONArray("items");
+                  if (a != null) {
+                      for (int i = 0; i < a.length(); i++) {
+                          JSONObject j = a.optJSONObject(i);
+                          if (j == null) continue;
+                          Item x = new Item();
+                          x.name = j.optString("n", "");
+                          x.size = j.optLong("s", 0);
+                          x.title = j.optString("t", "");
+                          x.uri = known.get(x.name + "|" + x.size);
+                          fresh.add(x);
+                      }
+                  }
+                  items.clear();
+                  items.addAll(fresh);
+                  loop = o.optInt("loop", 0);
+                  shuf = o.optInt("shuf", 0);
+              }
+
+              synchronized int size() {
+                  return items.size();
+              }
+
+              synchronized Item get(int i) {
+                  return (i >= 0 && i < items.size()) ? items.get(i) : null;
+              }
+
+              /** auto=true: gaana khatam hone par apne aap; auto=false: "Next" button. Return -1 = ruk jao. */
+              synchronized int nextFrom(int i, boolean auto) {
+                  int n = items.size();
+                  if (n == 0) return -1;
+                  if (shuf == 2) return rnd.nextInt(n);
+                  int k = i + 1;
+                  if (k < n) return k;
+                  return (loop == 1 || !auto) ? 0 : -1;
+              }
+
+              synchronized int prevFrom(int i) {
+                  int n = items.size();
+                  if (n == 0) return -1;
+                  if (i < 0) i = 0;
+                  if (i >= n) i = n - 1;
+                  if (shuf > 0 && i == 0) return 0;
+                  return (i - 1 + n) % n;
+              }
+          }
+          EOF_QUEUE
           cat > "$JAVA_DIR/MainActivity.java" <<'EOF_MAIN'
           package com.opsmusic.app;
 
@@ -639,6 +1168,18 @@ jobs:
                   } catch (Exception ignored) {
                   }
               }
+
+              /** App band ho rahi hai (recents se hatane / back): gaana native player ko de do taaki band na ho. */
+              @Override
+              public void onDestroy() {
+                  try {
+                      if (!isChangingConfigurations()) {
+                          OpsMediaService.takeOver();
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  super.onDestroy();
+              }
           }
           EOF_MAIN
           cat > www/ops-native.js <<'EOF_JS'
@@ -669,6 +1210,16 @@ jobs:
             } catch (e) {}
 
             function txt(id) { var e = document.getElementById(id); return e ? String(e.textContent || '').trim() : ''; }
+
+            /* WebView mein MediaMetadata class aksar hoti hi nahi - tab app ka cover wala code chupchap fail ho jata tha.
+               Apni simple class laga do (sirf native app mein). */
+            try {
+              window.MediaMetadata = function (init) {
+                init = init || {};
+                this.title = init.title || ''; this.artist = init.artist || ''; this.album = init.album || '';
+                this.artwork = (init.artwork || []).slice();
+              };
+            } catch (e) {}
 
             /* ---------- small on-screen message ---------- */
             var tEl, tT;
@@ -747,7 +1298,10 @@ jobs:
             if (OM) {
               var handlers = {}, meta = null, lastEl = null, timer = 0, lastTick = 0;
               var artSrc = null, artB64 = '', artVer = 0, sentVer = -1;
+              var qSig = '', holdPush = false;
 
+              var artWarned = false;
+              var artFail = function (why) { if (artWarned) return; artWarned = true; say('Cover nahi bana: ' + why, 3500); };
               var loadArt = function () {
                 var src = meta && meta.artwork && meta.artwork[0] && meta.artwork[0].src;
                 src = src || 'icon-512.png'; /* gaane ka cover na ho to app ka icon dikhao */
@@ -764,15 +1318,16 @@ jobs:
                     cv.getContext('2d').drawImage(img, (w - m) / 2, (h - m) / 2, m, m, 0, 0, s, s);
                     artB64 = cv.toDataURL('image/jpeg', 0.85).split(',')[1] || '';
                     artVer++; schedule();
-                  } catch (e) {}
+                  } catch (e) { artFail(String((e && e.message) || e).slice(0, 40)); }
                 };
+                img.onerror = function () { if (artSrc === my) artFail('image load fail'); };
                 img.src = src;
               };
 
               var push = function () {
                 timer = 0;
                 var el = lastEl;
-                if (!el) return;
+                if (!el || holdPush) return;
                 var p = {
                   title: txt('pt') || (meta && meta.title) || 'OPS Music',
                   artist: txt('ps') || (meta && meta.artist) || 'OPS Music',
@@ -781,7 +1336,18 @@ jobs:
                   position: Math.round((el.currentTime || 0) * 1000),
                   duration: isFinite(el.duration) ? Math.round(el.duration * 1000) : 0
                 };
-                if (sentVer !== artVer) { p.art = artB64; sentVer = artVer; }
+                p.rate = el.playbackRate || 1;
+                if (sentVer !== artVer) { p.art = artB64; p.artIsIcon = (artSrc === 'icon-512.png'); sentVer = artVer; }
+                /* queue ki copy native player ko do (app band hone par wahi aage chalayega) */
+                var qs = null;
+                try { var A = window.__OPSAPP; qs = A && A.snap ? A.snap() : null; } catch (e) {}
+                if (qs) {
+                  p.qpos = qs.pos;
+                  if (qs.sig !== qSig) {
+                    qSig = qs.sig;
+                    try { OM.setQueue({ queue: JSON.stringify({ items: qs.items(), loop: qs.loop, shuf: qs.shuf }) }); } catch (e) {}
+                  }
+                }
                 try { OM.update(p); } catch (e) {}
               };
               var schedule = function () { if (!timer) timer = setTimeout(push, 120); };
@@ -805,6 +1371,33 @@ jobs:
                   } catch (e) {}
                 });
               } catch (e) {}
+
+              /* App dobara khuli aur native player abhi gaana chala raha hai: app ka player wahi gaana wahi jagah se le le, phir native band */
+              var startHandback = function () {
+                if (!OM.getState) return;
+                var P;
+                try { P = OM.getState(); } catch (e) { return; }
+                if (!P || !P.then) return;
+                P.then(function (st) {
+                  if (!st || st.active !== 'true') return;
+                  holdPush = true;
+                  var tries = 0;
+                  var iv = setInterval(function () {
+                    tries++;
+                    var A = null, idx = -1;
+                    try { A = window.__OPSAPP; idx = A && A.find ? A.find(st.name, Number(st.size)) : -1; } catch (e) {}
+                    if (idx >= 0) {
+                      clearInterval(iv);
+                      var finish = function (ok) {
+                        var done = function () { holdPush = false; schedule(); };
+                        if (ok) { try { OM.release().then(done, done); } catch (e) { done(); } } else done();
+                      };
+                      try { A.resume(idx, (Number(st.pos) || 0) / 1000, st.playing === 'true', finish); } catch (e) { finish(false); }
+                    } else if (tries > 60) { clearInterval(iv); holdPush = false; }
+                  }, 500);
+                }, function () {});
+              };
+              setTimeout(startHandback, 800);
 
               var track = function (el) {
                 if (el.__ops || el.tagName === 'VIDEO') return;
@@ -1014,6 +1607,31 @@ jobs:
             }
           })();
           EOF_JS
+          cat > www/app-hook.js <<'EOF_HOOK'
+          /* OPS-NATIVE-HOOK (APK build inserts this inside the app's script): queue ki jankari native player ko dene ke liye */
+          try{window.__OPSAPP={
+            order(){
+              const L=ctxList();
+              if(SHUF==1&&ORD.length&&Q.cur>=0)return{o:ORD.slice(),pos:Math.max(0,OPOS)};
+              const a=L.indexOf(anch(L));
+              return{o:L,pos:a<0?0:a};
+            },
+            snap(){
+              if(!Q.tr.length||Q.cur<0)return null;
+              const r=window.__OPSAPP.order(),ids=r.o.map(i=>Q.tr[i]?Q.tr[i].id:'x');
+              return{sig:ids.join(',')+'|'+LOOP+'|'+SHUF,pos:r.pos,loop:LOOP,shuf:SHUF,
+                items(){return r.o.map(i=>{const t=Q.tr[i];return t&&t.f?{n:t.f.name,s:t.f.size,t:t.name}:{n:'',s:0,t:''}})}};
+            },
+            find(n,s){for(let i=0;i<Q.tr.length;i++){const f=Q.tr[i].f;if(f&&f.name===n&&f.size===s)return i}return -1},
+            resume(i,pos,play,done){
+              let fin=false;
+              const end=ok=>{if(fin)return;fin=true;try{au.muted=false}catch(e){}try{done&&done(ok)}catch(e){}};
+              const onP=()=>{au.removeEventListener('playing',onP);try{au.currentTime=pos}catch(e){}if(!play){try{au.pause()}catch(e){}}setTimeout(()=>end(true),400)};
+              try{au.muted=true;au.addEventListener('playing',onP);Promise.resolve(playTrack(i,false)).catch(()=>end(false))}catch(e){end(false)}
+              setTimeout(()=>end(false),30000);
+            }
+          }}catch(e){}
+          EOF_HOOK
           python3 - <<'PY'
           p = 'www/index.html'
           s = open(p, encoding='utf-8').read()
@@ -1030,6 +1648,22 @@ jobs:
           s = s.replace('</application>', svc + '    </application>')
           s = s.replace('</manifest>', add + '</manifest>')
           open(p, 'w', encoding='utf-8').write(s)
+          p = 'www/index.html'
+          s = open(p, encoding='utf-8').read()
+          hook = open('www/app-hook.js', encoding='utf-8').read()
+          a = s.find('const APP_VER=')
+          b = s.find('</script>', a) if a >= 0 else -1
+          if a >= 0 and b > a:
+              body = s[:b].rstrip()
+              if body.endswith('})();'):
+                  cut = len(body) - len('})();')
+                  s = s[:cut] + hook + '\n' + s[cut:]
+                  open(p, 'w', encoding='utf-8').write(s)
+                  print('app hook installed')
+              else:
+                  print('app hook SKIPPED: main script end not found')
+          else:
+              print('app hook SKIPPED: main script not found')
           print('patched index.html and manifest')
           PY
           npx cap sync android
