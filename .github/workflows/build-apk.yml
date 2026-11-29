@@ -288,6 +288,35 @@ jobs:
                   call.resolve();
               }
 
+              // "Music/Hindi/" jaisa folder. Purane Android par poora path aata hai, use chhota karte hain.
+              static String folderOf(String raw, boolean relative) {
+                  if (raw == null) return "";
+                  String f = raw;
+                  if (!relative) {
+                      int k = f.lastIndexOf('/');
+                      f = k >= 0 ? f.substring(0, k + 1) : "";
+                      String[] roots = {"/storage/emulated/0/", "/sdcard/"};
+                      for (String r : roots) {
+                          if (f.startsWith(r)) {
+                              f = f.substring(r.length());
+                              break;
+                          }
+                      }
+                  }
+                  return f;
+              }
+
+              // Call recording, voice note, ringtone jaise folders ke gaane list mein nahi aane chahiye.
+              static boolean isJunkFolder(String folder) {
+                  if (folder == null) return false;
+                  String f = folder.toLowerCase();
+                  String[] bad = {"record", "voice", "ringtone", "notification", "alarm", "callrec", "call rec", "call_rec"};
+                  for (String b : bad) {
+                      if (f.indexOf(b) >= 0) return true;
+                  }
+                  return false;
+              }
+
               @PluginMethod
               public void scanAudio(PluginCall call) {
                   try {
@@ -298,6 +327,7 @@ jobs:
                           call.reject("NO_PERMISSION");
                           return;
                       }
+                      boolean q = Build.VERSION.SDK_INT >= 29;
                       String[] proj = {
                               MediaStore.Audio.Media._ID,
                               MediaStore.Audio.Media.DISPLAY_NAME,
@@ -305,11 +335,24 @@ jobs:
                               MediaStore.Audio.Media.ARTIST,
                               MediaStore.Audio.Media.DURATION,
                               MediaStore.Audio.Media.SIZE,
-                              MediaStore.Audio.Media.MIME_TYPE
+                              MediaStore.Audio.Media.MIME_TYPE,
+                              q ? "relative_path" : "_data"
                       };
-                      String sel = MediaStore.Audio.Media.IS_MUSIC + " != 0";
-                      Cursor c = ctx.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, sel, null,
-                              MediaStore.Audio.Media.TITLE + " COLLATE NOCASE ASC");
+                      // Sirf music: ringtone / alarm / notification / recording nikaal do.
+                      // Agar kisi phone par ye columns na milen to simple selection par wapas aate hain.
+                      String selStrict = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND is_ringtone = 0 AND is_alarm = 0 AND is_notification = 0"
+                              + (Build.VERSION.SDK_INT >= 31 ? " AND is_recording = 0" : "");
+                      String selBasic = MediaStore.Audio.Media.IS_MUSIC + " != 0";
+                      String order = MediaStore.Audio.Media.TITLE + " COLLATE NOCASE ASC";
+                      Cursor c = null;
+                      try {
+                          c = ctx.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, selStrict, null, order);
+                      } catch (Exception ex) {
+                          c = null;
+                      }
+                      if (c == null) {
+                          c = ctx.getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, selBasic, null, order);
+                      }
                       JSONArray arr = new JSONArray();
                       if (c != null) {
                           try {
@@ -321,6 +364,8 @@ jobs:
                                   long dur = c.getLong(4);
                                   long size = c.getLong(5);
                                   String mime = c.getString(6);
+                                  String folder = folderOf(c.getString(7), q);
+                                  if (isJunkFolder(folder)) continue;
                                   JSONObject o = new JSONObject();
                                   o.put("uri", ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString());
                                   o.put("name", name);
@@ -329,6 +374,7 @@ jobs:
                                   o.put("dur", dur);
                                   o.put("size", size);
                                   o.put("mime", mime);
+                                  o.put("folder", folder);
                                   arr.put(o);
                               }
                           } finally {
@@ -612,6 +658,16 @@ jobs:
               try { if (C.registerPlugin) return C.registerPlugin(n); } catch (e) {}
               return null;
             }
+            /* purane build ka bacha hua offline-cache purani files dikha sakta hai - hata do (songs/IndexedDB ko nahi chhuta) */
+            try {
+              if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+                navigator.serviceWorker.getRegistrations().then(function (rs) { rs.forEach(function (r) { try { r.unregister(); } catch (e) {} }); }, function () {});
+              }
+              if (typeof caches !== 'undefined' && caches.keys) {
+                caches.keys().then(function (ks) { ks.forEach(function (k) { try { caches.delete(k); } catch (e) {} }); }, function () {});
+              }
+            } catch (e) {}
+
             function txt(id) { var e = document.getElementById(id); return e ? String(e.textContent || '').trim() : ''; }
 
             /* ---------- small on-screen message ---------- */
@@ -694,7 +750,7 @@ jobs:
 
               var loadArt = function () {
                 var src = meta && meta.artwork && meta.artwork[0] && meta.artwork[0].src;
-                src = src || null;
+                src = src || 'icon-512.png'; /* gaane ka cover na ho to app ka icon dikhao */
                 if (src === artSrc) return;
                 artSrc = src; artB64 = ''; artVer++;
                 if (!src) return;
@@ -793,6 +849,15 @@ jobs:
                 if (sheetOpen) return;
                 sheetOpen = true;
                 var items = [], sel = {}, added = {}, busy = false;
+                var fUnk = true, fShort = true, fFolder = '';
+                var topOf = function (it) { return String(it.folder || '').split('/')[0] || 'Anya'; };
+                var isUnk = function (it) { var a = it.artist; return !a || a === '<unknown>' || /^unknown/i.test(a); };
+                var passes = function (it) {
+                  if (fUnk && isUnk(it)) return false;
+                  if (fShort && (it.dur || 0) < 60000) return false;
+                  if (fFolder && topOf(it) !== fFolder) return false;
+                  return true;
+                };
                 getAdded().forEach(function (u) { added[u] = 1; });
 
                 var root = el('div', 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:2147483000;display:flex;flex-direction:column;background:rgba(8,8,14,.97);color:#fff;font:15px/1.35 system-ui,sans-serif;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)');
@@ -808,6 +873,7 @@ jobs:
                 var noneBtn = el('button', BTN, 'Saaf');
                 bar.appendChild(q); bar.appendChild(allBtn); bar.appendChild(noneBtn);
 
+                var chips = el('div', 'display:flex;gap:8px;padding:0 16px 8px;overflow-x:auto;white-space:nowrap');
                 var stat = el('div', 'padding:0 16px 6px;font-size:13px;opacity:.75;min-height:18px', '');
                 var list = el('div', 'flex:1;overflow-y:auto;padding:0 8px');
                 var foot = el('div', 'display:flex;gap:8px;padding:10px 16px 14px;border-top:1px solid rgba(255,255,255,.1)');
@@ -815,16 +881,37 @@ jobs:
                 var addBtn = el('button', 'flex:1;' + BTNP, 'Add karo (0)');
                 var retry = el('button', BTN, 'Dobara scan'); retry.style.display = 'none';
                 foot.appendChild(picker); foot.appendChild(retry); foot.appendChild(addBtn);
-                [head, bar, stat, list, foot].forEach(function (n) { root.appendChild(n); });
+                [head, bar, chips, stat, list, foot].forEach(function (n) { root.appendChild(n); });
                 (document.body || document.documentElement).appendChild(root);
 
                 var close = function () { sheetOpen = false; try { root.remove(); } catch (e) {} };
-                var count = function () { var n = 0, sz = 0; items.forEach(function (it) { if (sel[it.uri]) { n++; sz += it.size || 0; } }); return { n: n, sz: sz }; };
+                var count = function () { var n = 0, sz = 0; items.forEach(function (it) { if (sel[it.uri] && passes(it)) { n++; sz += it.size || 0; } }); return { n: n, sz: sz }; };
                 var refreshFoot = function () {
                   var c = count();
                   addBtn.textContent = 'Add karo (' + c.n + (c.n ? ' \u00B7 ' + mbs(c.sz) : '') + ')';
-                  if (!busy) stat.textContent = c.sz > 1073741824 ? 'Bahut zyada gaane hain (1 GB se upar) - kam chuno, warna phone dheema ho sakta hai' : (items.length ? items.length + ' gaane mile' : stat.textContent);
+                  var vis = 0; items.forEach(function (it) { if (passes(it)) vis++; });
+                  var hid = items.length - vis;
+                  if (!busy) stat.textContent = c.sz > 1073741824 ? 'Bahut zyada gaane hain (1 GB se upar) - kam chuno, warna phone dheema ho sakta hai' : (items.length ? vis + ' gaane' + (hid ? ' (' + hid + ' chhupaye)' : '') : stat.textContent);
                   stat.style.color = c.sz > 1073741824 ? '#ffb454' : '';
+                };
+                var CH_ON = 'border:0;border-radius:16px;padding:7px 12px;font:13px system-ui,sans-serif;color:#fff;background:#6c5ce7;flex:none';
+                var CH_OFF = 'border:0;border-radius:16px;padding:7px 12px;font:13px system-ui,sans-serif;color:#fff;background:rgba(255,255,255,.12);flex:none';
+                var buildChips = function () {
+                  while (chips.firstChild) chips.removeChild(chips.firstChild);
+                  var cnt = {};
+                  items.forEach(function (it) {
+                    if (fUnk && isUnk(it)) return;
+                    if (fShort && (it.dur || 0) < 60000) return;
+                    var t = topOf(it); cnt[t] = (cnt[t] || 0) + 1;
+                  });
+                  var names = Object.keys(cnt).sort(function (a, b) { return cnt[b] - cnt[a]; }).slice(0, 8);
+                  var mk = function (label, on, fn) { var b = el('button', on ? CH_ON : CH_OFF, label); b.addEventListener('click', fn); chips.appendChild(b); };
+                  if (names.length > 1) {
+                    mk('Sab folder', !fFolder, function () { fFolder = ''; buildChips(); render(); });
+                    names.forEach(function (n) { mk(n + ' (' + cnt[n] + ')', fFolder === n, function () { fFolder = (fFolder === n ? '' : n); buildChips(); render(); }); });
+                  }
+                  mk((fUnk ? '\u2713 ' : '') + 'Unknown artist chhupao', fUnk, function () { fUnk = !fUnk; buildChips(); render(); });
+                  mk((fShort ? '\u2713 ' : '') + '1 min se chhote chhupao', fShort, function () { fShort = !fShort; buildChips(); render(); });
                 };
                 var render = function () {
                   while (list.firstChild) list.removeChild(list.firstChild);
@@ -832,6 +919,7 @@ jobs:
                   for (var i = 0; i < items.length; i++) {
                     var it = items[i];
                     var hay = ((it.title || '') + ' ' + (it.artist || '') + ' ' + (it.name || '')).toLowerCase();
+                    if (!passes(it)) continue;
                     if (f && hay.indexOf(f) < 0) continue;
                     if (shown >= 300) { list.appendChild(el('div', 'padding:12px;opacity:.6;text-align:center', 'Aur gaane hain - search karo')); break; }
                     shown++;
@@ -858,6 +946,7 @@ jobs:
                   OS.scanAudio().then(function (r) {
                     items = JSON.parse((r && r.json) || '[]');
                     stat.textContent = items.length ? '' : 'Koi gaana nahi mila';
+                    buildChips();
                     render();
                   }, function (e) {
                     var m = String((e && e.message) || e);
@@ -869,12 +958,20 @@ jobs:
                 q.addEventListener('input', render);
                 xBtn.addEventListener('click', close);
                 retry.addEventListener('click', scan);
-                allBtn.addEventListener('click', function () { items.forEach(function (it) { if (!added[it.uri]) sel[it.uri] = true; }); render(); });
+                allBtn.addEventListener('click', function () {
+                  var f = q.value.toLowerCase();
+                  items.forEach(function (it) {
+                    if (added[it.uri] || !passes(it)) return;
+                    if (f && ((it.title || '') + ' ' + (it.artist || '') + ' ' + (it.name || '')).toLowerCase().indexOf(f) < 0) return;
+                    sel[it.uri] = true;
+                  });
+                  render();
+                });
                 noneBtn.addEventListener('click', function () { sel = {}; render(); });
                 picker.addEventListener('click', function () { close(); _inputClick.call(input); });
                 addBtn.addEventListener('click', async function () {
                   if (busy) return;
-                  var chosen = items.filter(function (it) { return sel[it.uri]; });
+                  var chosen = items.filter(function (it) { return sel[it.uri] && passes(it); });
                   if (!chosen.length) { stat.textContent = 'Pehle gaane chuno'; return; }
                   busy = true; addBtn.disabled = true;
                   var files = [], done = 0, failed = 0, idx = 0;
