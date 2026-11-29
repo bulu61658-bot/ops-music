@@ -6,6 +6,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      APP_VERSION: "1.7.2"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,7 +26,7 @@ jobs:
           npx cap init "OPS Music" com.opsmusic.app --web-dir=www
           npx cap add android
           sed -i "s/versionCode 1/versionCode ${GITHUB_RUN_NUMBER}/" android/app/build.gradle
-          sed -i "s/versionName \"1.0\"/versionName \"1.${GITHUB_RUN_NUMBER}\"/" android/app/build.gradle
+          sed -i "s/versionName \"1.0\"/versionName \"${APP_VERSION}\"/" android/app/build.gradle
           npx cap sync android
       - name: Use fixed signing key
         run: |
@@ -1135,7 +1137,10 @@ jobs:
           import android.content.pm.PackageManager;
           import android.os.Build;
           import android.os.Bundle;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebView;
 
+          import androidx.activity.OnBackPressedCallback;
           import androidx.core.app.ActivityCompat;
 
           import com.getcapacitor.BridgeActivity;
@@ -1166,6 +1171,32 @@ jobs:
                           ActivityCompat.requestPermissions(this, need.toArray(new String[0]), 4242);
                       }
                   } catch (Exception ignored) {
+                  }
+                  // Back button: pehle app ke andar ek kadam peeche (page / player / playlist band), Home par ho to app background mein jaye.
+                  try {
+                      getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                          @Override
+                          public void handleOnBackPressed() {
+                              stepBack();
+                          }
+                      });
+                  } catch (Throwable ignored) {
+                  }
+              }
+
+              private void stepBack() {
+                  try {
+                      WebView wv = getBridge().getWebView();
+                      wv.evaluateJavascript(
+                              "(function(){try{return window.__OPSAPP&&window.__OPSAPP.back?window.__OPSAPP.back():0}catch(e){return 0}})()",
+                              new ValueCallback<String>() {
+                                  @Override
+                                  public void onReceiveValue(String v) {
+                                      if (!"1".equals(v)) moveTaskToBack(true);
+                                  }
+                              });
+                  } catch (Throwable t) {
+                      moveTaskToBack(true);
                   }
               }
 
@@ -1622,6 +1653,7 @@ jobs:
               return{sig:ids.join(',')+'|'+LOOP+'|'+SHUF,pos:r.pos,loop:LOOP,shuf:SHUF,
                 items(){return r.o.map(i=>{const t=Q.tr[i];return t&&t.f?{n:t.f.name,s:t.f.size,t:t.name}:{n:'',s:0,t:''}})}};
             },
+            back(){try{return goBack()?1:0}catch(e){return 0}},
             find(n,s){for(let i=0;i<Q.tr.length;i++){const f=Q.tr[i].f;if(f&&f.name===n&&f.size===s)return i}return -1},
             resume(i,pos,play,done){
               let fin=false;
@@ -1648,6 +1680,15 @@ jobs:
           s = s.replace('</application>', svc + '    </application>')
           s = s.replace('</manifest>', add + '</manifest>')
           open(p, 'w', encoding='utf-8').write(s)
+          import os, re, datetime
+          p = 'www/index.html'
+          s = open(p, encoding='utf-8').read()
+          ver = os.environ.get('APP_VERSION', '')
+          if ver:
+              s, n1 = re.subn(r"APP_VER='[^']*'", "APP_VER='" + ver + "'", s, count=1)
+              s, n2 = re.subn(r"APP_DATE='[^']*'", "APP_DATE='" + datetime.date.today().isoformat() + "'", s, count=1)
+              open(p, 'w', encoding='utf-8').write(s)
+              print('app version set to', ver, '(replaced:', n1, n2, ')')
           p = 'www/index.html'
           s = open(p, encoding='utf-8').read()
           hook = open('www/app-hook.js', encoding='utf-8').read()
