@@ -7,7 +7,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      APP_VERSION: "1.8.6"
+      APP_VERSION: "1.9.0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,6 +27,211 @@ jobs:
           npx cap add android
           sed -i "s/versionCode 1/versionCode ${GITHUB_RUN_NUMBER}/" android/app/build.gradle
           sed -i "s/versionName \"1.0\"/versionName \"${APP_VERSION}\"/" android/app/build.gradle
+          npx cap sync android
+      - name: AI models (optional - a failure here never breaks the build)
+        continue-on-error: true
+        run: |
+          trap 'echo "AI step failed - removing www/ai, app builds without AI"; rm -rf www/ai' ERR
+          mkdir -p www/ai/heads www/ai/ort ai_tmp
+          B=https://essentia.upf.edu/models
+          curl -fL --retry 3 --max-time 900 -o www/ai/effnet.onnx $B/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx
+          ls -l www/ai/effnet.onnx
+          for h in genre_discogs400 mood_happy mood_sad mood_aggressive mood_relaxed mood_party voice_instrumental mtg_jamendo_instrument; do
+            for e in pb json; do curl -fL --retry 3 --max-time 300 -o ai_tmp/$h.$e $B/classification-heads/$h/$h-discogs-effnet-1.$e || echo "download failed: $h.$e"; done
+          done
+          for e in pb json; do curl -fL --retry 3 --max-time 300 -o ai_tmp/deeptemp-k4.$e $B/tempo/tempocnn/deeptemp-k4-3.$e || echo "download failed: deeptemp-k4.$e"; done
+          cat > ai_pack.py <<'EOF_PACK'
+          #!/usr/bin/env python3
+          """OPS Music: Essentia head models (.pb frozen graphs) -> small JSON the app can run in plain JS.
+          No TensorFlow needed. Usage: ai_pack.py <dir with NAME.pb + NAME.json> <out dir> NAME [NAME ...]
+          Only the part of the graph needed for the output is kept. A head that cannot be packed is skipped (app just hides it)."""
+          import sys, os, json, base64, struct
+
+          def varint(b, i):
+              r = 0; sh = 0
+              while True:
+                  c = b[i]; i += 1
+                  r |= (c & 0x7F) << sh
+                  if not c & 0x80: return r, i
+                  sh += 7
+
+          def fields(b):
+              i = 0; n = len(b)
+              while i < n:
+                  k, i = varint(b, i); f, w = k >> 3, k & 7
+                  if w == 0: v, i = varint(b, i)
+                  elif w == 1: v = b[i:i+8]; i += 8
+                  elif w == 2:
+                      l, i = varint(b, i); v = b[i:i+l]; i += l
+                  elif w == 5: v = b[i:i+4]; i += 4
+                  else: raise ValueError('wire type %d' % w)
+                  yield f, w, v
+
+          def tensor(b):
+              dt = 1; shape = []; content = None; fv = []; iv = []
+              for f, w, v in fields(b):
+                  if f == 1: dt = v
+                  elif f == 2:
+                      for f2, w2, v2 in fields(v):
+                          if f2 == 2:
+                              for f3, w3, v3 in fields(v2):
+                                  if f3 == 1: shape.append(v3 if v3 < 2**63 else v3 - 2**64)
+                  elif f == 4: content = v
+                  elif f == 5:
+                      if w == 2: fv += list(struct.unpack('<%df' % (len(v)//4), v))
+                      else: fv.append(struct.unpack('<f', v)[0])
+                  elif f == 7:
+                      if w == 2:
+                          j = 0
+                          while j < len(v):
+                              x, j = varint(v, j); iv.append(x if x < 2**31 else x - 2**32)
+                      else: iv.append(v)
+                  elif f == 10:
+                      if w == 2:
+                          j = 0
+                          while j < len(v):
+                              x, j = varint(v, j); iv.append(x if x < 2**63 else x - 2**64)
+                      else: iv.append(v if v < 2**63 else v - 2**64)
+              cnt = 1
+              for d in shape: cnt *= d
+              if dt == 1:
+                  if content is not None: data = list(struct.unpack('<%df' % (len(content)//4), content))
+                  else: data = fv
+              elif dt == 3:
+                  data = list(struct.unpack('<%di' % (len(content)//4), content)) if content is not None else iv
+              elif dt == 9:
+                  data = list(struct.unpack('<%dq' % (len(content)//8), content)) if content is not None else iv
+              else:
+                  raise ValueError('dtype %d' % dt)
+              if len(data) == 1 and cnt > 1: data = data * cnt
+              if len(data) != cnt: raise ValueError('tensor size %d != %d' % (len(data), cnt))
+              return dt, shape, data
+
+          def attrs(b):
+              out = {}
+              for f, w, v in fields(b):
+                  if f != 5: continue
+                  key = None; val = None
+                  for f2, w2, v2 in fields(v):
+                      if f2 == 1: key = v2.decode()
+                      elif f2 == 2: val = v2
+                  out[key] = val
+              return out
+
+          def parse(pb):
+              nodes = {}; has_lib = False
+              for f, w, v in fields(pb):
+                  if f == 2 and len(v): has_lib = True
+                  if f != 1: continue
+                  n = {'in': [], 'op': '', 'name': ''}; raw = {}
+                  for f2, w2, v2 in fields(v):
+                      if f2 == 1: n['name'] = v2.decode()
+                      elif f2 == 2: n['op'] = v2.decode()
+                      elif f2 == 3: n['in'].append(v2.decode())
+                      elif f2 == 5:
+                          k = None; val = None
+                          for f3, w3, v3 in fields(v2):
+                              if f3 == 1: k = v3.decode()
+                              elif f3 == 2: val = v3
+                          raw[k] = val
+                  n['raw'] = raw
+                  nodes[n['name']] = n
+              return nodes, has_lib
+
+          SUPPORTED = {'Const','Placeholder','Identity','StopGradient','Snapshot','ReadVariableOp','MatMul','BiasAdd','Add','AddV2','Sub','Mul','RealDiv','Maximum','Minimum',
+            'Relu','Relu6','Elu','LeakyRelu','Sigmoid','Tanh','Softmax','Rsqrt','Sqrt','Neg','Square','FusedBatchNorm','FusedBatchNormV2','FusedBatchNormV3',
+            'Conv2D','MaxPool','AvgPool','Mean','ConcatV2','Transpose','ExpandDims','Squeeze','Reshape','Pad'}
+          KEEP_ATTR = ('transpose_a','transpose_b','alpha','epsilon','strides','ksize','padding','dilations','data_format','squeeze_dims','keep_dims')
+
+          def attr_value(av):
+              for f, w, v in fields(av):
+                  if f == 1:  # ListValue
+                      lst = []
+                      for f2, w2, v2 in fields(v):
+                          if f2 == 3:
+                              if w2 == 2:
+                                  j = 0
+                                  while j < len(v2):
+                                      x, j = varint(v2, j); lst.append(x if x < 2**63 else x - 2**64)
+                              else: lst.append(v2 if v2 < 2**63 else v2 - 2**64)
+                      return lst
+                  if f == 2: return v.decode('latin-1')
+                  if f == 3: return v if v < 2**63 else v - 2**64
+                  if f == 4: return struct.unpack('<f', v)[0]
+                  if f == 5: return int(v)
+              return None
+
+          def pack(name, indir, outdir):
+              meta = json.load(open(os.path.join(indir, name + '.json')))
+              pb = open(os.path.join(indir, name + '.pb'), 'rb').read()
+              nodes, has_lib = parse(pb)
+              sch = meta.get('schema', {})
+              inp = sch['inputs'][0]['name'].split(':')[0]
+              outs = [o for o in sch['outputs'] if o.get('output_purpose') == 'predictions'] or sch['outputs']
+              out = outs[0]['name'].split(':')[0]
+              if inp not in nodes or out not in nodes: raise ValueError('input/output node missing (%s / %s)' % (inp, out))
+              keep = {}; stack = [out]
+              while stack:
+                  nm = stack.pop().lstrip('^').split(':')[0]
+                  if nm in keep: continue
+                  n = nodes[nm]; keep[nm] = n
+                  if n['op'] in ('PartitionedCall', 'StatefulPartitionedCall'): raise ValueError('function call node ' + nm)
+                  if nm != inp: stack += n['in']
+              bad = sorted(set(n['op'] for n in keep.values() if n['op'] not in SUPPORTED))
+              if bad: raise ValueError('unsupported ops: ' + ', '.join(bad))
+              lst = []
+              for nm, n in keep.items():
+                  e = {'n': nm, 'op': n['op'], 'in': [x.lstrip('^').split(':')[0] for x in n['in'] if not x.startswith('^')]}
+                  if n['op'] == 'Const':
+                      tp = [v for f, w, v in fields(n['raw']['value']) if f == 8]
+                      if not tp: raise ValueError('Const without tensor: ' + nm)
+                      dt, shape, data = tensor(tp[0])
+                      e['shape'] = shape
+                      e['f32'] = base64.b64encode(struct.pack('<%df' % len(data), *[float(x) for x in data])).decode()
+                  else:
+                      a = {}
+                      for k in KEEP_ATTR:
+                          if k in n['raw']:
+                              x = attr_value(n['raw'][k])
+                              if x is not None: a[k] = x
+                      if a: e['a'] = a
+                  lst.append(e)
+              res = {'name': name, 'classes': meta.get('classes', []), 'in': inp, 'out': out, 'nodes': lst}
+              json.dump(res, open(os.path.join(outdir, name + '.json'), 'w'), separators=(',', ':'))
+              return len(lst)
+
+          if __name__ == '__main__':
+              indir, outdir = sys.argv[1], sys.argv[2]
+              os.makedirs(outdir, exist_ok=True)
+              ok = []
+              for nm in sys.argv[3:]:
+                  try:
+                      n = pack(nm, indir, outdir); ok.append(nm); print('packed', nm, n, 'nodes')
+                  except Exception as e:
+                      print('SKIP', nm, '-', repr(e))
+              json.dump(ok, open(os.path.join(outdir, '_ok.json'), 'w'))
+          EOF_PACK
+          python3 ai_pack.py ai_tmp www/ai/heads genre_discogs400 mood_happy mood_sad mood_aggressive mood_relaxed mood_party voice_instrumental mtg_jamendo_instrument deeptemp-k4
+          (cd ai_tmp && npm pack onnxruntime-web@1.17.3 && tar xzf onnxruntime-web-1.17.3.tgz && ls package/dist)
+          cp ai_tmp/package/dist/ort.min.js www/ai/ort/
+          for f in ai_tmp/package/dist/ort-wasm*.wasm; do case "$f" in *jsep*|*training*|*threaded*) ;; *) cp "$f" www/ai/ort/ ;; esac; done
+          ls -l www/ai/ort
+          python3 - <<'PY'
+          import os, json
+          a = 'www/ai'
+          eff = os.path.getsize(a + '/effnet.onnx') > 1000000 if os.path.exists(a + '/effnet.onnx') else False
+          ort = os.path.exists(a + '/ort/ort.min.js') and any(f.endswith('.wasm') for f in os.listdir(a + '/ort'))
+          ok = json.load(open(a + '/heads/_ok.json')) if os.path.exists(a + '/heads/_ok.json') else []
+          man = {'v': 1, 'effnet': eff, 'ort': ort, 'heads': [h for h in ok if h != 'deeptemp-k4']}
+          if 'deeptemp-k4' in ok: man['tempo'] = 'deeptemp-k4'
+          print('manifest', man)
+          if eff and ort:
+              json.dump(man, open(a + '/manifest.json', 'w'))
+          else:
+              import shutil; shutil.rmtree(a); print('AI files incomplete - removed, app builds without AI')
+          PY
+          rm -f www/ai/heads/_ok.json
+          du -sh www/ai || true
           npx cap sync android
       - name: Use fixed signing key
         run: |
