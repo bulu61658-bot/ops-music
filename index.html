@@ -642,7 +642,7 @@ exports.EssentiaWASM = Module;</script>
 <script>
 (()=>{
 /* APP_VER shows in About + Terms. CONTACT_EMAIL: write your public contact address here (e.g. 'name@example.com'); while it is empty the contact lines in Privacy/Terms are hidden. */
-const APP_VER='1.8.5',APP_DATE='2026-11-30',CONTACT_EMAIL='';
+const APP_VER='1.8.6',APP_DATE='2026-12-01',CONTACT_EMAIL='';
 const cv=document.getElementById('c'),hint=document.getElementById('h');
 const gl=cv.getContext('webgl2',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance',desynchronized:true});
 if(!gl||!(gl.getExtension('EXT_color_buffer_float')||gl.getExtension('EXT_color_buffer_half_float'))){hint.textContent='Is device par WebGL2 support nahi hai';return}
@@ -995,19 +995,22 @@ let loadT=null,pumpP=null,playTok=0,FDT=16,FC=0,fiMode='new',HASART=false,ARTIMG
 au.loop=false;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const esc=s=>String(s).replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));
-/* OPS Music logo: rang-birangi OPS likhawat, kaale sheeshe ki tile par (har jagah isi se banta hai) */
+/* OPS Music logo: kaale sheeshe ki tile par safed/chandi music note (launcher icon jaisa; har jagah isi se banta hai) */
 let LGN=0;
 function LOGO(sz){
   const i=++LGN;
+  const note='<ellipse cx="41" cy="68" rx="11.5" ry="8.8" transform="rotate(-22 41 68)"/><path d="M47.2 26L72 34V46L47.2 38Z"/><rect x="47.2" y="26" width="5.5" height="42"/>';
   return `<svg class="lg" width="${sz}" height="${sz}" viewBox="0 0 100 100" style="display:block;flex:none;filter:drop-shadow(0 4px 10px rgba(0,0,0,.45))"><defs>
 <linearGradient id="lb${i}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1b1b26"/><stop offset="1" stop-color="#050509"/></linearGradient>
-<linearGradient id="lw${i}" gradientUnits="userSpaceOnUse" x1="9" y1="0" x2="91" y2="0"><stop offset="0" stop-color="#2fe6ff"/><stop offset=".34" stop-color="#6b7bff"/><stop offset=".62" stop-color="#c85cff"/><stop offset=".82" stop-color="#ff5fa2"/><stop offset="1" stop-color="#ffb04a"/></linearGradient>
+<radialGradient id="lg${i}" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#2a2a5c" stop-opacity=".55"/><stop offset="1" stop-color="#2a2a5c" stop-opacity="0"/></radialGradient>
+<linearGradient id="lw${i}" gradientUnits="userSpaceOnUse" x1="0" y1="26" x2="0" y2="78"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#c4c8d4"/></linearGradient>
 <linearGradient id="lr${i}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset=".5" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#fff" stop-opacity=".55"/></linearGradient>
 <radialGradient id="lh${i}" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff" stop-opacity=".55"/><stop offset=".6" stop-color="#fff" stop-opacity=".1"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
-<filter id="lf${i}" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.2"/></filter></defs>
+<filter id="lf${i}" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.6"/></filter></defs>
 <rect x="3" y="3" width="94" height="94" rx="26" fill="url(#lb${i})"/>
-<g fill="none" stroke="url(#lw${i})" stroke-width="7.4" stroke-linecap="round" stroke-linejoin="round" opacity=".55" filter="url(#lf${i})"><ellipse cx="24" cy="50" rx="9" ry="14"/><path d="M43 64V36h9a7.5 7.5 0 0 1 0 15h-9"/><path d="M83 42C80 36.5 70 36.5 69 43.5C68.5 50 83.5 49 83.5 57C83 64 72 65 68.5 58.5"/></g>
-<g fill="none" stroke="url(#lw${i})" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="24" cy="50" rx="9" ry="14"/><path d="M43 64V36h9a7.5 7.5 0 0 1 0 15h-9"/><path d="M83 42C80 36.5 70 36.5 69 43.5C68.5 50 83.5 49 83.5 57C83 64 72 65 68.5 58.5"/></g>
+<circle cx="50" cy="52" r="40" fill="url(#lg${i})"/>
+<g transform="translate(-1.5 -1.5)" fill="url(#lw${i})" stroke="url(#lw${i})" stroke-width="3" stroke-linejoin="round" opacity=".4" filter="url(#lf${i})">${note}</g>
+<g transform="translate(-1.5 -1.5)" fill="url(#lw${i})" stroke="url(#lw${i})" stroke-width="3" stroke-linejoin="round">${note}</g>
 <ellipse class="lg-h" cx="35" cy="25" rx="24" ry="13" fill="url(#lh${i})" transform="rotate(-30 35 25)"/>
 <rect x="3.6" y="3.6" width="92.8" height="92.8" rx="25.4" fill="none" stroke="url(#lr${i})" stroke-width="1.5"/></svg>`;
 }
