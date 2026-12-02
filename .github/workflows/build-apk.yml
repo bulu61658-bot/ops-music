@@ -7,7 +7,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      APP_VERSION: "1.9.0"
+      APP_VERSION: "1.9.1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
