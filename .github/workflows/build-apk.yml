@@ -237,6 +237,56 @@ jobs:
         run: |
           mkdir -p ~/.android
           if [ -f debug.keystore ]; then cp debug.keystore ~/.android/debug.keystore; fi
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/build.gradle', 'android/app/build.gradle', 'android/variables.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: Gradle helper (retry on network errors + Maven mirror)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/ops-mirror.gradle <<'EOF_MIRROR'
+          // OPS: Apache's Maven server answers 429 (too many requests) to shared CI addresses.
+          // Try Google's mirror of Maven Central first; google() and mavenCentral() stay as fallback.
+          def opsMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          allprojects {
+              buildscript { repositories { maven { url opsMirror } } }
+              repositories { maven { url opsMirror } }
+          }
+          gradle.settingsEvaluated { s ->
+              s.pluginManagement { repositories { maven { url opsMirror } } }
+          }
+          EOF_MIRROR
+          cat > ~/gw.sh <<'EOF_GW'
+          #!/bin/bash
+          # usage (inside android/):  bash ~/gw.sh assembleDebug
+          # Retries only on network errors (429 / timeouts / cannot download); a real code error stops at once.
+          LOG=$(mktemp)
+          for i in 1 2 3 4; do
+            ./gradlew "$@" 2>&1 | tee "$LOG"
+            rc=${PIPESTATUS[0]}
+            [ "$rc" -eq 0 ] && exit 0
+            if grep -q -E 'ops-mirror|init\.d' "$LOG"; then
+              echo "[gw] problem with the mirror script - removing it and trying again"
+              rm -f ~/.gradle/init.d/ops-mirror.gradle
+            elif grep -q 'storage-download.googleapis.com' "$LOG" && [ -f ~/.gradle/init.d/ops-mirror.gradle ]; then
+              echo "[gw] the Google mirror failed - removing it and trying again"
+              rm -f ~/.gradle/init.d/ops-mirror.gradle
+              sleep 5
+            elif grep -q -E 'status code 429|status code 5[0-9][0-9]|Could not GET|Could not HEAD|Could not resolve|timed out|Connection reset|Premature end|Unable to tunnel|Remote host terminated|Network is unreachable' "$LOG"; then
+              [ "$i" -ge 3 ] && rm -f ~/.gradle/init.d/ops-mirror.gradle
+              echo "[gw] network problem (try $i of 4)"
+              [ "$i" -lt 4 ] && sleep $((i*40))
+            else
+              echo "[gw] real build error - not retrying"
+              exit "$rc"
+            fi
+          done
+          exit "$rc"
+          EOF_GW
       - name: Set app icon and splash
         continue-on-error: true
         run: |
@@ -273,7 +323,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          bash ~/gw.sh assembleDebug
           mkdir -p ../basic
           cp app/build/outputs/apk/debug/app-debug.apk ../basic/app-debug.apk
       - uses: actions/upload-artifact@v4
@@ -2164,7 +2214,7 @@ jobs:
           PY
           npx cap sync android
           cd android
-          ./gradlew assembleDebug
+          bash ~/gw.sh assembleDebug
           mkdir -p ../new
           cp app/build/outputs/apk/debug/app-debug.apk ../new/app-debug.apk
       - uses: actions/upload-artifact@v4
@@ -2172,6 +2222,33 @@ jobs:
         with:
           name: OPS-Music-NEW
           path: new/app-debug.apk
+      - name: Build RELEASE APK (optional - a failure here never breaks the run)
+        id: rel
+        if: steps.full.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cat > ~/ops-release.gradle <<'EOF_REL'
+          // OPS: sign the release build with the same fixed key as the debug build (so it updates over the installed app)
+          allprojects {
+              afterEvaluate { p ->
+                  if (p.plugins.hasPlugin('com.android.application')) {
+                      p.android.buildTypes.release.signingConfig = p.android.signingConfigs.debug
+                      try { p.android.lint.checkReleaseBuilds = false } catch (Throwable t) { println 'lint switch skipped: ' + t }
+                  }
+              }
+          }
+          EOF_REL
+          cd android
+          bash ~/gw.sh assembleRelease -I ~/ops-release.gradle
+      - uses: actions/upload-artifact@v4
+        if: steps.rel.outcome == 'success'
+        with:
+          name: OPS-Music-RELEASE
+          path: android/app/build/outputs/apk/release/app-release.apk
+      - name: RELEASE build note
+        if: steps.rel.outcome == 'failure'
+        run: |
+          echo "::warning::RELEASE APK could not be built. BASIC and NEW are fine - use OPS-Music-NEW."
       - name: NEW build failed
         if: steps.full.outcome == 'failure'
         run: |
