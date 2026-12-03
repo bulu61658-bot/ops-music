@@ -624,6 +624,21 @@ body:not(.lq0) #opt .qr{border-radius:calc(16px*var(--k));margin:calc(3px*var(--
 body:not(.lq0) #opt .qr.cur{background:linear-gradient(145deg,rgba(255,255,255,.3),rgba(255,255,255,.1))}
 body:not(.lq0) #s .sr{padding:calc(11px*var(--k)) calc(14px*var(--k));margin:calc(6px*var(--k)) 0;border:0;border-radius:calc(18px*var(--k))}
 body:not(.lq0) .mcard:active,body:not(.lq0) #opt .qr:active,body:not(.lq0) #s .sr:active{transform:scale(.97)}
+
+body.micon #nav,body.micon #pl{opacity:0!important;pointer-events:none!important}
+#mus{display:flex;flex-direction:column;padding-top:calc(58px*var(--k))}
+#mus::before{content:"";position:sticky;top:0;flex:none;height:calc(58px*var(--k));margin:calc(-58px*var(--k)) calc(-14px*var(--k)) 0;background:linear-gradient(rgba(14,14,24,.55),rgba(14,14,24,0));z-index:2;pointer-events:none}
+#mus>*,#mus .ml>*{flex:none}
+#mus .ml{display:contents}#mus.dv .ml{display:none}
+#mus .tl{order:0}#mus .ml>.gg{order:1}#mus .ml>:not(.gg){order:3}#mus .dt{order:4}
+#mus .mh{order:2;position:static;justify-content:flex-end;gap:calc(8px*var(--k));padding:calc(2px*var(--k)) 0 calc(12px*var(--k));margin:0;background:none}
+
+/* v1.9.10: 4 visual levels. 1 Flat, 2 Glass, 3 Liquid (shader), 4 Liquid + bending */
+body.vl1 #nav,body.vl1 #pl,body.vl1 #pan,body.vl1 #opt,body.vl1 #xb,body.vl1 #g{background:rgba(12,12,22,.62)!important;border-color:rgba(255,255,255,.08)!important;box-shadow:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+body.vl2 #nav,body.vl2 #pl,body.vl2 #pan,body.vl2 #opt,body.vl2 #xb,body.vl2 #g{background:linear-gradient(calc(145deg + var(--lang,0deg)),rgba(255,255,255,.17),rgba(255,255,255,.03) 55%,rgba(255,255,255,.07)),rgba(16,16,26,.4)!important;border-color:rgba(255,255,255,.2)!important;box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -1px 0 rgba(0,0,0,.28),0 6px 18px rgba(0,0,0,.22)!important;-webkit-backdrop-filter:blur(18px) saturate(1.6)!important;backdrop-filter:blur(18px) saturate(1.6)!important}
+body:not(.vl1) #mus .qr,body:not(.vl1) #mus .gb{background:linear-gradient(calc(145deg + var(--lang,0deg)),rgba(255,255,255,.17),rgba(255,255,255,.03) 55%,rgba(255,255,255,.07)),rgba(16,16,26,.4);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -1px 0 rgba(0,0,0,.28),0 6px 18px rgba(0,0,0,.22)}
+body.vl3 #mus .gb,body.vl4 #mus .gb{animation:lqwob 7s ease-in-out infinite}
+@keyframes lqwob{0%,100%{border-radius:27px 30px 27px 31px/31px 27px 30px 27px}50%{border-radius:31px 26px 30px 27px/27px 31px 26px 30px}}
 </style>
 </head>
 <body>
@@ -1020,7 +1035,7 @@ if(typeof module!=='undefined')module.exports={loadGraph:loadGraph,runGraph:runG
 <script>
 (()=>{
 /* APP_VER shows in About + Terms. CONTACT_EMAIL: write your public contact address here (e.g. 'name@example.com'); while it is empty the contact lines in Privacy/Terms are hidden. */
-const APP_VER='1.9.8',APP_DATE='2026-12-03',CONTACT_EMAIL='';
+const APP_VER='1.9.10',APP_DATE='2026-12-03',CONTACT_EMAIL='';
 const cv=document.getElementById('c'),hint=document.getElementById('h');
 const gl=cv.getContext('webgl2',{alpha:false,antialias:false,depth:false,powerPreference:'high-performance',desynchronized:true});
 if(!gl||!(gl.getExtension('EXT_color_buffer_float')||gl.getExtension('EXT_color_buffer_half_float'))){hint.textContent='Is device par WebGL2 support nahi hai';return}
@@ -1064,7 +1079,7 @@ o=vec4(texture(uV,uv).xy-vec2(R-L,T-B),0,1);}`,
 clr:`uniform sampler2D uT;uniform float v;void main(){o=v*texture(uT,uv);}`,
 splat:`uniform sampler2D uT;uniform float ar,rad;uniform vec2 pt;uniform vec3 col;
 void main(){vec2 p=uv-pt;p.x*=ar;o=vec4(texture(uT,uv).xyz+exp(-dot(p,p)/rad)*col,1);}`,
-show:`uniform sampler2D uT;uniform vec4 uR[8],uP;uniform float uRd[8];uniform vec2 uWH,uL;uniform vec3 uTn;
+show:`uniform sampler2D uT;uniform vec4 uR[8],uP;uniform float uRd[8],uB;uniform vec2 uWH,uL;uniform vec3 uTn;
 float sdb(vec2 p,vec4 r,float q0){vec2 h=r.zw*.5,q=abs(p-r.xy-h)-h+q0;return length(max(q,0.))+min(max(q.x,q.y),0.)-q0;}
 float smn(float a,float b,float k){float h=clamp(.5+.5*(b-a)/k,0.,1.);return mix(b,a,h)-k*h*(1.-h);}
 vec3 tx(vec2 p){return min(texture(uT,vec2(p.x/uWH.x,1.-p.y/uWH.y)).rgb,vec3(1.));}
@@ -1079,21 +1094,21 @@ vec2 pn=vec2(dFdx(dp),-dFdy(dp));pn/=length(pn)+1e-4;
 vec2 Ld=normalize(uL);
 vec3 col=base;
 if(d<16.){
- float depth=clamp(-d/20.,0.,1.),k=pow(1.-depth,2.5);
- vec2 off=n*k*18.;
- vec3 g=vec3(tx(p+off*1.12).r,tx(p+off).g,tx(p+off*.88).b);
+ float depth=clamp(-d/(20.+14.*uB),0.,1.),k=pow(1.-depth,2.2-.2*uB);
+ vec2 off=n*k*(18.+10.*uB);
+ vec3 g=vec3(tx(p+off*(1.1+.05*uB)).r,tx(p+off).g,tx(p+off*(.9-.05*uB)).b);
  vec3 bl=(tx(p+off+vec2(5,0))+tx(p+off-vec2(5,0))+tx(p+off+vec2(0,5))+tx(p+off-vec2(0,5)))*.25;
- g=mix(g,bl,.5)*.85;
- g=mix(g,uTn,.42);
+ g=mix(g,bl,.5-.15*uB)*(.88+.04*uB);
+ g=mix(g,uTn,.42-.1*uB);
  float rim=smoothstep(-2.6,-.4,d),ld=dot(n,Ld);
- g+=vec3(rim*(.2+.65*max(ld,0.)+.15*max(-ld,0.))*.9+pow(1.-depth,3.)*(.05+.12*max(ld,0.)));
+ g+=vec3(rim*(.2+.65*max(ld,0.)+.15*max(-ld,0.))*(.9+.15*uB)+pow(1.-depth,3.)*(.05+.12*max(ld,0.)));
  float m=smoothstep(.8,-.8,d),sh=(1.-smoothstep(0.,16.,d))*.28;
  col=mix(base*(1.-sh*step(0.,d)),g,m);
-}
+}else if(uB>2.2&&d<46.){float w=pow(1.-d/46.,2.);col=tx(p-n*w*13.)*(1.-.16*w);}
 if(uP.z>1.&&dp<14.){
  float dep=clamp(-dp/14.,0.,1.),k2=pow(1.-dep,2.);
- vec3 pg=tx(p+pn*k2*14.)*.95;
- pg=mix(pg,uTn*1.6+.04,.22);
+ vec3 pg=tx(p+pn*k2*(14.+8.*uB))*.95;
+ pg=mix(pg,uTn*1.6+.04,.22-.07*uB);
  float rim2=smoothstep(-2.4,-.3,dp),ld2=dot(pn,Ld);
  pg+=vec3(rim2*(.25+.7*max(ld2,0.))*.9+k2*.06);
  col=mix(col,pg,smoothstep(.8,-.8,dp)*.92);
@@ -1143,8 +1158,8 @@ let MV={},A={};AK.forEach(k=>{MV[k]=DEF[k];A[k]=true});A.style=true;
 try{const o=JSON.parse(localStorage.getItem('fl_s10')||'{}');Object.assign(S,o.s||{});Object.assign(MV,o.m||{});Object.assign(A,o.a||{});lang=localStorage.getItem('fl_l')||lang}catch(e){}
 AK.forEach(k=>S[k]=MV[k]);
 /* v2.5 preferences: display frame-rate cap, graphics quality, video frame rate */
-const DEVT=(()=>{const c=navigator.hardwareConcurrency||4,m=navigator.deviceMemory||4;return(c<=4||m<=2)?0:(c<=6||m<=3)?1:2})(),FPL=[20,30,45,60,90,120],PF={fps:60,gq:1,rfps:30,ai:1,bg:1,force:0,micsave:1,micgal:0,ad:1,lq:DEVT===0?1:2,lb:DEVT===0?0:1},GQS=[{dye:320,dpr:1.25,cap:1600},{dye:512,dpr:2,cap:2560},{dye:768,dpr:2,cap:3200}];
-try{const p=JSON.parse(localStorage.getItem('ops_pref')||'{}');if(FPL.includes(p.fps))PF.fps=p.fps;else if(DEVT===0){PF.fps=30;PF.gq=0}if(p.ad===0||p.ad===1)PF.ad=p.ad;if([0,1,2].includes(p.lq))PF.lq=p.lq;if(p.lb===0||p.lb===1)PF.lb=p.lb;if([30,60,120].includes(p.rfps))PF.rfps=p.rfps;if(p.gq>=0&&p.gq<3)PF.gq=+p.gq;if(p.ai===0||p.ai===1)PF.ai=p.ai;if(p.bg===0||p.bg===1)PF.bg=p.bg;if(p.force===1)PF.force=1;if(p.micsave===0||p.micsave===1)PF.micsave=p.micsave;if(p.micgal===1)PF.micgal=1}catch(e){}
+const DEVT=(()=>{const c=navigator.hardwareConcurrency||4,m=navigator.deviceMemory||4;return(c<=4||m<=2)?0:(c<=6||m<=3)?1:2})(),FPL=[20,30,45,60,90,120],VLO=[[0,'Auto'],[1,'Flat'],[2,'Glass'],[3,'Liquid'],[4,'Bend']],AUTOV=(()=>{const c=navigator.hardwareConcurrency||4,m=navigator.deviceMemory||4;return(c<=4||m<=2)?1:(c<=6||m<=3)?2:(c<8||m<6)?3:4})(),GV={t:0,n:0,bad:0,cap:0,dl:0},PF={fps:60,gq:1,rfps:30,ai:1,bg:1,force:0,micsave:1,micgal:0,ad:1,lq:DEVT===0?1:2,lb:DEVT===0?0:1,gb:1,vl:0},GQS=[{dye:320,dpr:1.25,cap:1600},{dye:512,dpr:2,cap:2560},{dye:768,dpr:2,cap:3200}];
+try{const p=JSON.parse(localStorage.getItem('ops_pref')||'{}');if(FPL.includes(p.fps))PF.fps=p.fps;else if(DEVT===0){PF.fps=30;PF.gq=0}if(p.ad===0||p.ad===1)PF.ad=p.ad;if([0,1,2].includes(p.lq))PF.lq=p.lq;if(p.lb===0||p.lb===1)PF.lb=p.lb;if([0,1,2].includes(p.gb))PF.gb=p.gb;if([0,1,2,3,4].includes(p.vl))PF.vl=p.vl;if([30,60,120].includes(p.rfps))PF.rfps=p.rfps;if(p.gq>=0&&p.gq<3)PF.gq=+p.gq;if(p.ai===0||p.ai===1)PF.ai=p.ai;if(p.bg===0||p.bg===1)PF.bg=p.bg;if(p.force===1)PF.force=1;if(p.micsave===0||p.micsave===1)PF.micsave=p.micsave;if(p.micgal===1)PF.micgal=1}catch(e){}
 const savePF=()=>{try{localStorage.setItem('ops_pref',JSON.stringify(PF))}catch(e){}};
 const setHtmlLang=()=>{document.documentElement.lang=lang=='en'?'en':lang=='hi'?'hi':'hi-Latn'};setHtmlLang();
 let V,Y,D,C,PR,iAsp=0;
@@ -2139,7 +2154,7 @@ function syncAuto(){
 function prefRows(id){
   const p=PFT[lang],t=T[lang],fp=[[30,'30'],[60,'60'],[120,'120']],fpv=FPL.map(v=>[v,''+v]);
   if(id==='gen')return sRow(p.lang,sSeg('lang',[['hi',NAMES.hi],['en',NAMES.en],['hn',NAMES.hn]],lang))+sRow(p.wake,sTg('wake',!!S.wake))+sRow(p.rst,`<button class="sb" data-pf="reset:1">${p.rstb}</button>`);
-  if(id==='gfx')return autoRow('gfx')+sRow(p.sty,sSeg('st',[['a',AUT[lang][0]],[0,t.calm],[1,t.beat],[2,t.fast]],A.style?'a':S.style),A.style?'ad':'')+sRow(p.gq,sSeg('gq',p.gql.map((l,i)=>[i,l]),PF.gq))+sRow(p.fps,sSeg('fps',fpv,PF.fps))+sRow(p.adn,sTg('ad',!!PF.ad))+sRow(p.lqn,sSeg('lq',[[0,'Off'],[1,'Soft'],[2,'Full']],PF.lq))+sRow(p.lbn,sTg('lb',!!PF.lb));
+  if(id==='gfx')return autoRow('gfx')+sRow(p.sty,sSeg('st',[['a',AUT[lang][0]],[0,t.calm],[1,t.beat],[2,t.fast]],A.style?'a':S.style),A.style?'ad':'')+sRow(p.gq,sSeg('gq',p.gql.map((l,i)=>[i,l]),PF.gq))+sRow(p.fps,sSeg('fps',fpv,PF.fps))+sRow(p.adn,sTg('ad',!!PF.ad))+sRow(p.vln,sSeg('vl',VLO,PF.vl))+sRow(p.lbn,sTg('lb',!!PF.lb));
   if(id==='rec')return sRow(p.rq,sSeg('rq',RQS.map((x,i)=>[i,x.n]),RQ))+sRow(p.rf,sSeg('rfps',fp,PF.rfps))+sRow(p.ra,sTg('ra',!!RAUTO));
   if(id==='ai')return sRow(p.aion,sTg('ai',!!PF.ai))+`<div class="hn">${p.aih}</div>`+sRow(p.bgon,sTg('bg',!!PF.bg))+`<div class="hn">${p.bgh}</div>`+sRow(p.fcon,sTg('force',!!PF.force))+`<div class="hn">${p.fch}</div><div class="hn">${aiStatus()}</div>`+sRow(p.aire,`<button class="sb" data-pf="aire:1">${p.aireb}</button>`);
   return '';
@@ -2790,20 +2805,21 @@ document.body.insertAdjacentHTML('beforeend','<button id="mc" class="mcard" aria
 const mcEl=document.getElementById('mc'),mpEl=document.getElementById('micp'),mBars=mpEl.querySelector('.mbars');
 mBars.innerHTML='<i></i>'.repeat(28);const mBi=[...mBars.children];
 /* v1.9.6: liquid glass switch + Sing live record ring (canvas) */
-function applyLq(){const b=document.body.classList;b.remove('lq0','lq1','lq2');b.add('lq'+PF.lq);if(PF.lq!==2)document.documentElement.style.removeProperty('--lang')}
+function EVL(){return Math.max(1,Math.min(4,PF.vl?PF.vl:AUTOV-GV.dl))}
+function applyLq(){const b=document.body.classList,v=EVL();b.remove('lq0','lq1','lq2','vl1','vl2','vl3','vl4');b.add('vl'+v,v===1?'lq0':'lq2');if(v<2)document.documentElement.style.removeProperty('--lang')}
 try{applyLq()}catch(e){}
 const LVR={c:null,x:null,v:new Float32Array(48),t0:0,L:0,ph:0};
 
 /* v1.9.8: liquid pop when Music tab opens + tapped song flies into the mini player */
 const LQ={tab:-1};
 function lqPop(){
-  if(PF.lq===0||!Element.prototype.animate)return;
+  if(EVL()<2||!Element.prototype.animate)return;
   const go=(e,d)=>{try{e.animate([{translate:'0 70px',scale:'.86',opacity:0},{translate:'0 -9px',scale:'1.04',opacity:1,offset:.62},{translate:'0 0',scale:'1',opacity:1}],{duration:700,delay:d,easing:'cubic-bezier(.3,.8,.4,1)',fill:'backwards'})}catch(x){}};
-  document.querySelectorAll('.gg > .gb').forEach((e,i)=>go(e,i*60));[...document.querySelectorAll('.qr')].slice(0,12).forEach((e,i)=>go(e,380+i*45));
+  document.querySelectorAll('.gg > .gb').forEach((e,i)=>go(e,i*60));document.querySelectorAll('#mus .mh').forEach(e=>go(e,360));[...document.querySelectorAll('.qr')].slice(0,12).forEach((e,i)=>go(e,440+i*45));
 }
 function lqTick(){if(TAB!==LQ.tab){const f=LQ.tab>=0;LQ.tab=TAB;if(TAB===1&&f)lqPop()}}
 function lqFly(row){
-  if(PF.lq===0||!row.animate)return;
+  if(EVL()<2||!row.animate)return;
   const r=row.getBoundingClientRect(),nv=document.getElementById('nav').getBoundingClientRect(),pl=document.getElementById('pl').getBoundingClientRect();
   if(r.top<0||r.bottom>nv.top||r.width<20)return;
   const w=pl.width||innerWidth-70,h=pl.height||56,tx=pl.width?pl.left:(innerWidth-w)/2,ty=nv.top-h-10,f=document.createElement('div'),nm=row.querySelector('.nm');
@@ -2838,7 +2854,7 @@ function lvStep(now){
   const ring=(ox,oy)=>{x.beginPath();const l=Pt[N-1],f=Pt[0];x.moveTo((l[0]+f[0])/2+ox,(l[1]+f[1])/2+oy);for(let i=0;i<N;i++){const p=Pt[i],q=Pt[(i+1)%N];x.quadraticCurveTo(p[0]+ox,p[1]+oy,(p[0]+q[0])/2+ox,(p[1]+q[1])/2+oy)}x.closePath()};
   ring(0,0);x.fillStyle='rgba(255,255,255,.05)';x.fill();x.lineWidth=3;
   if(PF.lb){x.globalCompositeOperation='lighter';const o=1.5+L*7;[['rgba(255,50,90,.85)',-o,0],['rgba(40,255,150,.85)',0,o*.6],['rgba(70,110,255,.9)',o,0]].forEach(a=>{ring(a[1],a[2]);x.strokeStyle=a[0];x.stroke()});x.globalCompositeOperation='source-over'}
-  else{ring(0,0);x.strokeStyle='hsl('+hu+',95%,70%)';if(PF.lq===2){x.shadowColor='hsl('+hu+',95%,60%)';x.shadowBlur=18}x.stroke();x.shadowBlur=0}
+  else{ring(0,0);x.strokeStyle='hsl('+hu+',95%,70%)';if(EVL()>=3){x.shadowColor='hsl('+hu+',95%,60%)';x.shadowBlur=18}x.stroke();x.shadowBlur=0}
 }
 
 function micTxt(){const t=MT();mcEl.querySelector('b').textContent=t.card;mcEl.querySelector('small').textContent=t.cardS;mpEl.querySelector('.mph b').textContent=t.t;mpEl.querySelector('.mhn').textContent=t.hint}
@@ -2937,22 +2953,23 @@ ui();
    UI ki harkat fluid ko hilati hai, tint album art / gaane ke rang se aata hai. */
 const GR=['nav','pl','pan','opt','g','wel','chev','xb'].map(k=>document.getElementById(k)),GRAD=[31,24,28,28,22,30,22,24];
 const RA=new Float32Array(32),RD=new Float32Array(8),PLR=[0,0,0,0];
+function LVM(){try{return MIC.on}catch(e){return 0}}
 function glassRects(clean){
-  RA.fill(0);PLR[2]=PLR[3]=0;if(clean)return;
+  RA.fill(0);PLR[2]=PLR[3]=0;if(clean||EVL()<3)return;
   GR.forEach((el,i)=>{
-    if(!el||el.style.visibility==='hidden')return;
+    if(!el||el.style.visibility==='hidden'||(i<2&&LVM()))return;
     const r=el.getBoundingClientRect();
     if(r.width<2||r.height<2||r.bottom<0||r.top>innerHeight||r.right<0||r.left>innerWidth)return;
     RA[i*4]=r.left;RA[i*4+1]=r.top;RA[i*4+2]=r.width;RA[i*4+3]=r.height;RD[i]=Math.min(GRAD[i]*K,r.width/2,r.height/2);
   });
-  if(U.nav.style.visibility!=='hidden'){const r=U.nvp.getBoundingClientRect();PLR[0]=r.left;PLR[1]=r.top;PLR[2]=r.width;PLR[3]=r.height}
+  if(U.nav.style.visibility!=='hidden'&&!LVM()){const r=U.nvp.getBoundingClientRect();PLR[0]=r.left;PLR[1]=r.top;PLR[2]=r.width;PLR[3]=r.height}
 }
 function drawShow(clean){
   glassRects(clean);
   const pr=P.show,L=k=>pr.loc[k]===undefined?(pr.loc[k]=gl.getUniformLocation(pr,k)):pr.loc[k];
   gl.useProgram(pr);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,Y.r.t);gl.uniform1i(L('uT'),0);
   gl.uniform4fv(L('uR'),RA);gl.uniform1fv(L('uRd'),RD);gl.uniform4f(L('uP'),PLR[0],PLR[1],PLR[2],PLR[3]);
-  gl.uniform2f(L('uWH'),innerWidth,innerHeight);gl.uniform2f(L('uL'),TL.lx,TL.ly);gl.uniform3f(L('uTn'),TINT[0],TINT[1],TINT[2]);
+  gl.uniform2f(L('uWH'),innerWidth,innerHeight);gl.uniform2f(L('uL'),TL.lx,TL.ly);gl.uniform3f(L('uTn'),TINT[0],TINT[1],TINT[2]);gl.uniform1f(L('uB'),EVL()>=4?2.4:1);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,cv.width,cv.height);gl.drawArrays(gl.TRIANGLE_FAN,0,4);
 }
 /* UI ki harkat se fluid hilta hai */
@@ -3047,7 +3064,7 @@ function v5(now,dt){
   else if(on)tg=rgb((((mst.hue+mst.hb)%1)+1)%1).map(v=>v*.22);
   for(let i=0;i<3;i++)TINT[i]+=(tg[i]-TINT[i])*.03;
   /* light direction */
-  const td=Math.min(.05,Math.max(.001,(now-(TL.t||now))/1000));TL.t=now;TL.vx+=((TL.tx-TL.x)*55-TL.vx*8.5)*td;TL.vy+=((TL.ty-TL.y)*55-TL.vy*8.5)*td;TL.x=clp(TL.x+TL.vx*td,-1.3,1.3);TL.y=clp(TL.y+TL.vy*td,-1.3,1.3);if(PF.lq===2&&((TL.f=(TL.f||0)+1)%3)===0)document.documentElement.style.setProperty('--lang',(TL.x*30).toFixed(1)+'deg');
+  const td=Math.min(.05,Math.max(.001,(now-(TL.t||now))/1000));TL.t=now;TL.vx+=((TL.tx-TL.x)*55-TL.vx*8.5)*td;TL.vy+=((TL.ty-TL.y)*55-TL.vy*8.5)*td;TL.x=clp(TL.x+TL.vx*td,-1.3,1.3);TL.y=clp(TL.y+TL.vy*td,-1.3,1.3);if(EVL()>=2&&((TL.f=(TL.f||0)+1)%3)===0)document.documentElement.style.setProperty('--lang',(TL.x*30).toFixed(1)+'deg');
   TL.lx=-.5+TL.x*.9+Math.sin(now/2600)*.12;TL.ly=-.8+TL.y*.9+Math.cos(now/3300)*.08;
 }
 let last=performance.now(),pf=0;
@@ -3130,6 +3147,8 @@ Object.assign(PFT.en,{aion:'AI song analysis',aih:'After the basic analysis, an 
 Object.assign(PFT.hn,{aion:'AI se gaane ka analysis',aih:'Basic analysis ke baad phone par AI model genre, mood, instruments aur vocals pehchanta hai. Har gaane mein thoda zyada time lagta hai. Kuch bhi kahin bheja nahi jaata.',aire:'Sab gaane dobara analyse karo',aireb:'Shuru karo',aird:'Sab gaane dobara analyse honge'});
 Object.assign(PFT.en,{adn:'Auto-adapt to my phone',adh:'If the phone cannot keep up, the app lowers the frame rate by itself so it stays smooth. Your own choice is not changed.'});Object.assign(PFT.hn,{adn:'Phone ke hisaab se auto',adh:'Phone slow chale to app khud frame rate kam kar deta hai taaki smooth rahe. Aapki setting badalti nahi.'});Object.assign(PFT.hi,{adn:'फ़ोन के हिसाब से ऑटो',adh:'फ़ोन धीमा चले तो ऐप खुद फ़्रेम रेट कम कर देता है ताकि स्मूद रहे। आपकी सेटिंग नहीं बदलती।'});
 Object.assign(PFT.en,{lqn:'Liquid glass look',lbn:'Light bending (Sing live)'});Object.assign(PFT.hn,{lqn:'Liquid glass look',lbn:'Light bending (Sing live)'});Object.assign(PFT.hi,{lqn:'लिक्विड ग्लास लुक',lbn:'लाइट बेंडिंग (लाइव)'});
+Object.assign(PFT.en,{gbn:'Glass bending (nav bar + player)'});Object.assign(PFT.hn,{gbn:'Glass bending (nav bar + player)'});Object.assign(PFT.hi,{gbn:'ग्लास बेंडिंग (नेव बार + प्लेयर)'});
+Object.assign(PFT.en,{vln:'Look of the whole app',vlh:'Auto picks by your phone (RAM and cores) and lowers itself if the phone lags. Flat = simple, light. Glass = frosted glass. Liquid = liquid glass like the nav bar. Bend = liquid with light bending around it.'});Object.assign(PFT.hn,{vln:'Poore app ka look',vlh:'Auto phone ke RAM aur cores se chunta hai aur lag aaye to khud kam kar leta hai. Flat = simple, halka. Glass = shisha. Liquid = nav bar jaisa liquid glass. Bend = liquid + aas-paas light bending.'});Object.assign(PFT.hi,{vln:'पूरे ऐप का लुक',vlh:'ऑटो फ़ोन की रैम और कोर से चुनता है और लैग हो तो खुद कम कर लेता है। Flat = सादा, हल्का। Glass = शीशा। Liquid = नेव बार जैसा लिक्विड ग्लास। Bend = लिक्विड + आसपास लाइट बेंडिंग।'});
 Object.assign(PFT.hi,{aion:'AI से गाने का विश्लेषण',aih:'बेसिक विश्लेषण के बाद फ़ोन पर AI मॉडल शैली, मूड, वाद्य और आवाज़ पहचानता है। हर गाने में थोड़ा ज़्यादा समय लगता है। कुछ भी कहीं भेजा नहीं जाता।',aire:'सब गाने दोबारा जाँचो',aireb:'शुरू करो',aird:'सब गाने दोबारा जाँचे जाएँगे'});
 const pfBtns=(k,items,cur)=>items.map(([v,l])=>`<button data-pf="${k}:${v}" class="${String(v)===String(cur)?'a':''}">${l}</button>`).join('');
 const pfRow=(lb,btns,note)=>`<div class="pfr"><div class="pfl">${lb}</div><div class="pfc">${btns}</div>${note?`<div class="pfn">${note}</div>`:''}</div>`;
@@ -3145,7 +3164,7 @@ function prefHtml(){
    +pfRow(p.gq,pfBtns('gq',p.gql.map((l,i)=>[i,l]),PF.gq),p.gqh)
    +pfRow(p.fps,pfBtns('fps',fpv,PF.fps),p.fpsh)
    +pfRow(p.adn,pfBtns('ad',onoff,PF.ad?1:0),p.adh)
-   +pfRow(p.lqn,pfBtns('lq',[[0,'Off'],[1,'Soft'],[2,'Full']],PF.lq))
+   +pfRow(p.vln,pfBtns('vl',VLO,PF.vl),p.vlh)
    +pfRow(p.lbn,pfBtns('lb',onoff,PF.lb?1:0))
    +`<h3>${p.rec}</h3>`
    +pfRow(p.rq,pfBtns('rq',RQS.map((x,i)=>[i,x.n]),RQ),p.rqh)
@@ -3162,7 +3181,9 @@ function prefAct(a){
   else if(k==='st'){if(v==='a')A.style=true;else{A.style=false;S.style=+v}save();ui()}
   else if(k==='gq'){PF.gq=+v;savePF();init(true)}
   else if(k==='fps'){PF.fps=+v;GV.cap=0;savePF()}
+  else if(k==='vl'){PF.vl=+v;GV.dl=0;savePF();applyLq()}
   else if(k==='lq'){PF.lq=+v;savePF();applyLq()}
+  else if(k==='gb'){PF.gb=+v;savePF()}
   else if(k==='lb'){PF.lb=+v?1:0;savePF()}
   else if(k==='ad'){PF.ad=+v?1:0;GV.cap=0;savePF()}
   else if(k==='rq'){RQ=+v;recPref();renderOpt(true)}
@@ -3329,7 +3350,7 @@ U.mus.addEventListener('touchmove',e=>{
 },{passive:false});
 const mEnd=()=>{if(mt&&mt.on){MB.drag=false;MB.v=0}mt=null};
 U.mus.addEventListener('touchend',mEnd);U.mus.addEventListener('touchcancel',mEnd);
-let lastRun=0;const GV={t:0,n:0,bad:0,cap:0};
+let lastRun=0;
 const loopFps=()=>{let f=PF.fps;if(PF.ad&&GV.cap)f=Math.min(f,GV.cap);if(mr&&mr.state==='recording')f=Math.max(f,PF.rfps);return f};
 /* v3.0: agla frame pehle schedule hota hai aur body try/catch mein - ek error se poora app freeze nahi hota */
 let FEN=0;const FE=e=>{if(FEN++<5)try{console.error(e)}catch(_){}};
@@ -3338,7 +3359,7 @@ function frameB(now){
   const fp=loopFps();
   if(fp<100&&now-lastRun<1000/fp-3){return}
   lastRun=now;
-  if(PF.ad&&!document.hidden){GV.n++;const el=now-GV.t;if(el>=3000){const ach=GV.n*1000/el;GV.n=0;GV.t=now;if(el>4500)GV.bad=0;else if(ach<fp*.6&&fp>20)GV.bad++;else GV.bad=0;if(GV.bad>=2){GV.bad=0;GV.cap=FPL.slice().reverse().find(v=>v<fp)||20}}}else{GV.t=now;GV.n=0}
+  if(PF.ad&&!document.hidden){GV.n++;const el=now-GV.t;if(el>=3000){const ach=GV.n*1000/el;GV.n=0;GV.t=now;if(el>4500)GV.bad=0;else if(ach<fp*.6&&fp>20)GV.bad++;else GV.bad=0;if(GV.bad>=2){GV.bad=0;if(fp>30||PF.vl||EVL()<=1)GV.cap=FPL.slice().reverse().find(v=>v<fp)||20;else{GV.dl++;applyLq()}}}}else{GV.t=now;GV.n=0}
   if(anim)stepSprings(now);
   FDT+=(Math.min(now-last,100)-FDT)*.05;
   const dt=Math.min((now-last)/1000,fp<=30?.036:.0167);last=now;stepX(dt);
