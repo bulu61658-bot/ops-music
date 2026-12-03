@@ -7,7 +7,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      APP_VERSION: "1.9.3"
+      APP_VERSION: "1.9.4"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -2127,7 +2127,7 @@ jobs:
           p = 'android/app/src/main/AndroidManifest.xml'
           s = open(p, encoding='utf-8').read()
           assert '</application>' in s and '</manifest>' in s
-          names = ['POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'FOREGROUND_SERVICE_DATA_SYNC', 'WAKE_LOCK', 'READ_MEDIA_AUDIO']
+          names = ['POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'FOREGROUND_SERVICE_DATA_SYNC', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS', 'WAKE_LOCK', 'READ_MEDIA_AUDIO']
           add = ''.join('    <uses-permission android:name="android.permission.%s" />\n' % n for n in names)
           add += '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n'
           svc = '        <service android:name="com.opsmusic.app.OpsMediaService" android:exported="false" android:foregroundServiceType="mediaPlayback" />\n'
